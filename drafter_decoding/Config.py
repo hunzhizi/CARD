@@ -5,6 +5,6 @@ class Config:
     _heng_yuan_yun = "/hy-tmp"
     _3090ti = "/mnt/data/zhouShaoRepo/model"
     auto_dl = "/root/autodl-tmp"
-    MODEL_DIR = _heng_yuan_yun
+    MODEL_DIR = auto_dl
     PREDICTION_NUM = 1
 
