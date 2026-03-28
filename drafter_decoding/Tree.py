@@ -52,11 +52,18 @@ class Tree:
         self.root_id = -1 # 用于维护 enqueue 中当 size=0 时 parent_id 未知的情况
         self.target_best_candidate_buffer = torch.empty(self.buffer_capacity, dtype=torch.int, device=device)
         self.target_picked_index_buffer = torch.empty(self.buffer_capacity, dtype=torch.int, device=device)
+        self.parent_lookup = torch.zeros(self.nodes_per_layer, dtype=torch.bool, device=device)
         # self.global_condition = threading.Condition()  # 全局条件变量 用于等待
 
 
     def set_device(self, device: torch.device):
         self.device = device
+
+    def _build_parent_mask(self, parents: torch.Tensor, parent_ids: torch.Tensor) -> torch.Tensor:
+        self.parent_lookup.zero_()
+        if parent_ids.numel() > 0:
+            self.parent_lookup[parent_ids.to(dtype=torch.long)] = True
+        return self.parent_lookup[parents]
 
     def is_empty(self):
         return self.size == 0
@@ -193,7 +200,7 @@ class Tree:
                         correct_ids_index_path: torch.Tensor,
                         is_reject: bool = False) -> torch.Tensor | None:
         # 重置 mask
-        self.kv_mask = torch.zeros([self.nodes_per_layer, 0], dtype=torch.int8, device=self.kv_mask.device)
+        self.kv_mask = self.kv_mask[:, :0]
         # self.kv_cache_mask.fill_(0)
 
         dequeue_num = correct_ids_index_path.size(0)
@@ -220,9 +227,9 @@ class Tree:
 
         index = self.head
         # color_print(f"tree_size is {self.size} self.parents_index[index], parent_id is {self.parents_index[index], parent_id}",5)
-        mask = torch.isin(self.parents_index[index], parent_id)
+        mask = self.parents_index[index] == parent_id
         # 检查 mask 是否全为 0 if mask == 0 表明后续无正确 cache，需要回滚更新
-        if torch.sum(mask).item() == 0:
+        if not torch.any(mask):
             self.truncate_path(index)
             # print(f"更新失败")
             return parent_id
@@ -234,8 +241,8 @@ class Tree:
         parent_id = torch.nonzero(mask).view(-1)
         for i in range(1, self.size):
             index = (i + self.head) % self.buffer_capacity
-            mask = torch.isin(self.parents_index[index], parent_id)
-            if torch.sum(mask).item() == 0:
+            mask = self._build_parent_mask(self.parents_index[index], parent_id)
+            if not torch.any(mask):
                 self.truncate_path(index)
                 print(f"更新失败")
                 print(f" self.parents_index[index], parent_id is {self.parents_index[index], parent_id}")
@@ -432,7 +439,7 @@ class Tree:
         new_mask = ((mask == 1) &  (self.input_ids_buffer[self.head] == new_sample_token_id) )
         # color_print(f"new mask is {new_mask}", 2)
         # color_print(f"self.input_ids_buffer[self.head] is {self.input_ids_buffer[self.head]},new_sample_token_id is {new_sample_token_id}", 2)
-        if torch.sum(mask).item() != 0 and torch.any(new_mask):
+        if torch.any(mask) and torch.any(new_mask):
             # acc
             parent_id:torch.Tensor = torch.where(new_mask)[0]
             new_token_index = parent_id
@@ -456,8 +463,8 @@ class Tree:
             index = (i + self.head) % self.buffer_capacity
 
             # Check if we have valid parents
-            mask = torch.isin(self.parents_index[index], parent_id)
-            if torch.sum(mask).item() == 0:
+            mask = self._build_parent_mask(self.parents_index[index], parent_id)
+            if not torch.any(mask):
                 self.truncate_path(index)
                 # print(f"更新失败，在索引 {index} 处遇到全0的mask")
                 return new_token_index
