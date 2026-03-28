@@ -79,9 +79,10 @@ class Tree:
             raise RuntimeError(f"buffer_capacity: {self.buffer_capacity} is not enough")
         if self.is_empty():
             # 第一次推理只取最后一个 token的 logits，当被拒绝或者全部接受后更新，选择self.root_id 通过这个变量进行维护
-            logits, ids = torch.topk(logits[0][-1], k=self.nodes_per_layer, dim=-1)
-            self.logits_buffer[self.tail].copy_(logits)
-            self.weight_buffer[self.tail].copy_(logits)
+            topk_logits, ids = torch.topk(logits[0][-1], k=self.nodes_per_layer, dim=-1)
+            topk_scores = torch.softmax(topk_logits, dim=-1, dtype=torch.float32)
+            self.logits_buffer[self.tail].copy_(topk_scores)
+            self.weight_buffer[self.tail].copy_(topk_scores)
             self.input_ids_buffer[self.tail].copy_(ids)
             self.parents_index[self.tail] = self.root_id
             self.update_tail()
@@ -92,14 +93,15 @@ class Tree:
                     self.rows)
         else:
             # 获取一层中的 每一个节点的logits
-            logits, ids = torch.topk(logits[0], k=self.nodes_per_layer, dim=-1)
+            topk_logits, ids = torch.topk(logits[0], k=self.nodes_per_layer, dim=-1)
+            topk_scores = torch.softmax(topk_logits, dim=-1, dtype=torch.float32)
             # 注意存放的位置是在当前layer 去找，不是上一层。
-            self.level2cache_logits[self.tail] = logits
+            self.level2cache_logits[self.tail] = topk_scores
             self.level2cache_input_ids[self.tail] = ids
-            orig_logits = logits
+            orig_logits = topk_scores
             last_layer_weights = self.weight_buffer[self.tail - 1].unsqueeze(1)
-            logits = logits * last_layer_weights
-            flat_logits, flat_ids = logits.view(-1), ids.view(-1)
+            joint_scores = topk_scores * last_layer_weights
+            flat_logits, flat_ids = joint_scores.view(-1), ids.view(-1)
             global_top_logits, global_top_idx = torch.topk(flat_logits, k=self.nodes_per_layer, dim=-1)
             input_ids = flat_ids[global_top_idx]
             parents = global_top_idx // self.nodes_per_layer

@@ -348,8 +348,7 @@ class DecodingModel(nn.Module):
         # 通过 Tree 类进行管理
         debug_queue = []
 
-        input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(
-            torch.softmax(outputs[0], dim=-1, dtype=torch.float32))
+        input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(outputs[0])
         tree_attention_mask = self.process_tree_mask(tree_attention_mask, init_len)
         # drafter decoding
         j = 0
@@ -382,8 +381,7 @@ class DecodingModel(nn.Module):
             # 第一次推理节点的维度为 size(1,23,32000)
             # size(batch_size, seq_len, vocab_size)
             # 可以根据 seq_len 来判断当前处理情况是一层树，还是只是正常推理
-            input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(
-                torch.softmax(outputs[0], dim=-1, dtype=torch.float32))
+            input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(outputs[0])
             tree_attention_mask = self.process_tree_mask(tree_attention_mask, self.verified_len)
 
             # candidates_id.append(input_ids[0][1].item())
@@ -445,8 +443,7 @@ class DecodingModel(nn.Module):
         # 通过 Tree 类进行管理
         debug_queue = []
 
-        input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(
-            torch.softmax(outputs[0], dim=-1, dtype=torch.float32))
+        input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(outputs[0])
         # position_ids = position_ids.unsqueeze(0)
         tree_attention_mask = self.process_tree_mask(tree_attention_mask, init_len)
         # drafter decoding
@@ -479,8 +476,7 @@ class DecodingModel(nn.Module):
             # 第一次推理节点的维度为 size(1,23,32000)
             # size(batch_size, seq_len, vocab_size)
             # 可以根据 seq_len 来判断当前处理情况是一层树，还是只是正常推理
-            input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(
-                torch.softmax(outputs[0], dim=-1, dtype=torch.float32))
+            input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(outputs[0])
             # position_ids = position_ids.unsqueeze(0)
             tree_attention_mask = self.process_tree_mask(tree_attention_mask, self.verified_len)
 
@@ -519,8 +515,7 @@ class DecodingModel(nn.Module):
             input_ids=input_ids,
             past_key_values=past_key_values,
         )
-        logits = torch.softmax(outputs[0], dim=-1, dtype=torch.float32)
-        input_ids = torch.argmax(logits[0][-1])
+        input_ids = torch.argmax(outputs[0][0, -1], dim=-1)
         input_ids = input_ids.unsqueeze(0).unsqueeze(0)
         generate_ids = torch.cat([generate_ids, input_ids], dim=-1)
         start = time.perf_counter()
@@ -535,8 +530,7 @@ class DecodingModel(nn.Module):
                     input_ids=input_ids,
                     past_key_values=past_key_values,
                 )
-            logits = torch.softmax(outputs[0], dim=-1, dtype=torch.float32)
-            input_ids = torch.argmax(logits[0])
+            input_ids = torch.argmax(outputs[0][0, -1], dim=-1)
             input_ids = input_ids.unsqueeze(0).unsqueeze(0)
             generate_ids = torch.cat([generate_ids, input_ids], dim=-1)
             if self.tokenizer.eos_token_id is not None and input_ids[0][0].item() == self.tokenizer.eos_token_id:
@@ -603,8 +597,7 @@ class DecodingModel(nn.Module):
         # cache_manager = CacheManager(world_size=self.world_size,rank=self.rank,device=tree.device,tree=tree,is_drafter=True)
         # decode 阶段，在 decode 阶段，只要没有被完全拒绝，每一次都要处理一层的树节点。
         # 通过 Tree 类进行管理
-        input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(
-            torch.softmax(outputs[0], dim=-1, dtype=torch.float32))
+        input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(outputs[0])
         tree_attention_mask = self.process_tree_mask(tree_attention_mask, init_len)
         # drafter decoding
         max_tokens = self.max_tokens + init_len
@@ -646,8 +639,7 @@ class DecodingModel(nn.Module):
             # 第一次推理节点的维度为 size(1,23,32000)
             # size(batch_size, seq_len, vocab_size)
             # 可以根据 seq_len 来判断当前处理情况是一层树，还是只是正常推理
-            input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(
-                torch.softmax(outputs[0], dim=-1, dtype=torch.float32))
+            input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(outputs[0])
             tree_attention_mask = self.process_tree_mask(tree_attention_mask, self.verified_len)
 
 
@@ -944,7 +936,7 @@ class DecodingModel(nn.Module):
             5)
         self.inference_data.get_inference_data(is_store=True,
                                                file_path='/home/TreeDecoding/benchmark/exp/test/test.jsonl')
-        # print(f"outputs are {self.tokenizer.decode(output_token_ids[0])}")
+        print(f"outputs are {self.tokenizer.decode(output_token_ids[0])}")
         return output_token_ids
 
 
