@@ -118,32 +118,7 @@ class CacheManager:
         elif self.is_calibration:
             return None
         elif self.is_target_model:
-            # 目标模型需要
-            # 1. 接收 每一层的树
-            # 2. 做解包
-            # 3. 更新
-            # if self.world_size == 2:
-            #     def recv_method():
-            #         buffer_combination = torch.zeros(self.nodes_per_layer * 4, dtype=torch.float32, device=self.device)
-            #         while True:
-            #             print(f"target model start recv from src={Config.DRAFTER_RANK}, self.rank = {self.rank}")
-            #             dist.recv(tensor=buffer_combination, src=Config.DRAFTER_RANK)
-            #             # 接收信息之后放入 tree_buffer 中
-            #             with self.lock:
-            #                 self.tree_buffer.update_cache_for_target_model(buffer_combination)
-            #                 print(f"target model recv msg")
-            #                 if self.tree_buffer.size >= Config.PREDICTION_NUM:
-            #                     with self.global_condition:
-            #                         self.global_condition.notify_all()
-            #
-            #     thread = threading.Thread(
-            #         target=recv_method,
-            #     )
-            #     thread.daemon = True
-            #     thread.start()
 
-            # elif self.world_size == 3:
-            #     pass
             return None
         return None
 
