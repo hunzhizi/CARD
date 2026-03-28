@@ -50,6 +50,8 @@ class Tree:
         # 最佳 candidate path
         self.best_candidates:list = list()
         self.root_id = -1 # 用于维护 enqueue 中当 size=0 时 parent_id 未知的情况
+        self.target_best_candidate_buffer = torch.empty(self.buffer_capacity, dtype=torch.int, device=device)
+        self.target_picked_index_buffer = torch.empty(self.buffer_capacity, dtype=torch.int, device=device)
         # self.global_condition = threading.Condition()  # 全局条件变量 用于等待
 
 
@@ -360,39 +362,40 @@ class Tree:
         return combination_buffer
 
     @torch.no_grad()
-    def get_candidates_for_target_model(self) -> Tuple[list,list,int]:
+    def get_candidates_for_target_model(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         # todo 未测试
         # 从head 开始进行选取
         # 更新完后检查 weight_buffer 是否为 0 ，在 verify 阶段检查？ 还是在这里进行检查？
         # 在 verify 阶段检查 weight_buffer 全为0 的情况保证有效性
         # 在这里只做健壮性检查用于调试，在更新过程中会通知，如果更新到某一层的 weight_buffer 全为0 的情况
-        picked_index = list()
-        best_candidate = list()
+        picked_index = self.target_picked_index_buffer
+        best_candidate = self.target_best_candidate_buffer
         head = self.head
-        weights = self.weight_buffer[head].clone()
+        weights = self.weight_buffer[head]
         parent_id = torch.argmax(weights)
         root_index = self.parents_index[head][parent_id]
+        valid_len = 0
         for i in range(self.size):
             # greedy choose cache tokens
             parent_id = torch.argmax(weights)
-            picked_index.append(parent_id.item())
-            best_candidate.append(self.input_ids_buffer[head][parent_id].item())
+            picked_index[valid_len] = parent_id
+            best_candidate[valid_len] = self.input_ids_buffer[head][parent_id]
+            valid_len += 1
             head += 1
             head %= self.buffer_capacity
-            mask = torch.isin(self.parents_index[head], parent_id)
-            if torch.sum(mask).item() == 0:
+            mask = self.parents_index[head] == parent_id
+            if not torch.any(mask):
                 # print(f"选择路径失败")
                 break
-            weights = self.weight_buffer[head].clone()
-            weights *= mask
+            weights = self.weight_buffer[head] * mask
         # print(f"query cache tuple is {best_candidate,picked_index,root_index}, tree size is {self.size}")
-        return best_candidate,picked_index,root_index
+        return best_candidate[:valid_len], picked_index[:valid_len], root_index
 
     @torch.no_grad()
     def verified_update_for_target_model(self ,
-                                         correct_ids_index_path: list,
+                                         correct_ids_index_path: torch.Tensor,
                                          new_sample_token_id: torch.Tensor,
-                                         root_index: int) -> torch.Tensor | bool:
+                                         root_index: int | torch.Tensor) -> torch.Tensor | bool:
         '''
         更新树并返回 best candidates
         Args:
@@ -403,7 +406,7 @@ class Tree:
         Returns:
 
         '''
-        dequeue_num = len(correct_ids_index_path)
+        dequeue_num = int(correct_ids_index_path.numel())
         # 更新 verified_pos_len
         self.verified_pos_len += (dequeue_num + 1)
         if dequeue_num != 0:
@@ -424,7 +427,7 @@ class Tree:
         #     print(f" matches is {matches}")
         #     return matches[0]
         # color_print(f"root index is {root_index}, self.parents_index[self.head] is {self.parents_index[self.head]}",2)
-        mask = torch.isin(self.parents_index[self.head], root_index)
+        mask = self.parents_index[self.head] == root_index
         # color_print(f"mask is {mask}",2)
         new_mask = ((mask == 1) &  (self.input_ids_buffer[self.head] == new_sample_token_id) )
         # color_print(f"new mask is {new_mask}", 2)

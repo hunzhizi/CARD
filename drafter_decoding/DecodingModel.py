@@ -686,7 +686,7 @@ class DecodingModel(nn.Module):
             # 1. query cache
             best_candidates, picked_index, root_index = cache_manager.query_cache()
             # color_print(f"tree size 大小为{tree_buffer.size}\ntarget model 查询cache 结果为best_candidates, picked_index, root_index:{best_candidates, picked_index, root_index}",self.rank)
-            best_candidates = torch.tensor(best_candidates, device=self.device, dtype=torch.int).unsqueeze(0)
+            best_candidates = best_candidates.unsqueeze(0)
             # 2. decode with cache
             if model._past_key_values is None:
                 best_candidates = torch.cat([input_ids, best_candidates], dim=-1)
@@ -706,12 +706,11 @@ class DecodingModel(nn.Module):
             # let me clear: what is accept and reject?
             # as long as all the tokens_ids are in tree_buffer, that means accept .the other will be rejection
             # 3.1 update tree buffer
-            correct_ids_index_path:list | torch.Tensor = picked_index[:token_ids.shape[0] - 1]
+            correct_ids_index_path: torch.Tensor = picked_index[:token_ids.shape[0] - 1]
             new_sample_token = token_ids[-1].unsqueeze(0)
             cache_manager.update_cache_for_target_model()
             hit_cache = cache_manager.update_tree_buffer(correct_ids_index_path, new_sample_token,
                                                          root_index=root_index)
-            correct_ids_index_path = torch.tensor(correct_ids_index_path,device=self.device)
             # color_print(f"correct_ids_index_path is {correct_ids_index_path}",self.rank)
             # hit_cache 如果不为 false 则其为 一个 tensor 里面表示 new_token_idx
             if hit_cache is not False:
@@ -787,7 +786,7 @@ class DecodingModel(nn.Module):
             # 1. query cache
             with self.inference_data.verification_timer:
                 best_candidates, picked_index, root_index = cache_manager.query_cache()
-                best_candidates = torch.tensor(best_candidates, device=self.device, dtype=torch.int).unsqueeze(0)
+                best_candidates = best_candidates.unsqueeze(0)
                 # 2. decode with cache
                 if model._past_key_values is None:
                     best_candidates = torch.cat([input_ids, best_candidates], dim=-1)
@@ -808,7 +807,7 @@ class DecodingModel(nn.Module):
             # let me clear: what is accept and reject?
             # as long as all the tokens_ids are in tree_buffer, that means accept .the other will be rejection
             # 3.1 update tree buffer
-            correct_ids_index_path: list | torch.Tensor = picked_index[:token_ids.shape[0] - 1]
+            correct_ids_index_path: torch.Tensor = picked_index[:token_ids.shape[0] - 1]
             new_sample_token = token_ids[-1].unsqueeze(0)
             color_print(f"token_id is {token_ids}",5)
             with self.inference_data.communication_timer:
@@ -816,7 +815,6 @@ class DecodingModel(nn.Module):
             with self.inference_data.verification_timer:
                 hit_cache = cache_manager.update_tree_buffer(correct_ids_index_path, new_sample_token,
                                                              root_index=root_index)
-                correct_ids_index_path = torch.tensor(correct_ids_index_path, device=self.device)
                 # hit_cache 如果不为 false 则其为 一个 tensor 里面表示 new_token_idx
                 if hit_cache is not False:
                     # 命中cache
@@ -885,7 +883,7 @@ class DecodingModel(nn.Module):
         start = time.perf_counter()
         max_length = self.max_tokens + init_len
         best_candidates = input_ids.clone()
-        picked_index = []
+        picked_index = torch.empty(0, device=self.device, dtype=torch.int)
         root_index = -1
         while output_token_ids.shape[1] < max_length:
             # 1. decode
@@ -895,11 +893,10 @@ class DecodingModel(nn.Module):
             # 保存输出
             output_token_ids = torch.cat([output_token_ids, token_ids.unsqueeze(0)], dim=-1)
             # 3.1 update tree buffer
-            correct_ids_index_path: list | torch.Tensor = picked_index[:token_ids.shape[0] - 1]
+            correct_ids_index_path: torch.Tensor = picked_index[:token_ids.shape[0] - 1]
             new_sample_token = token_ids[-1].unsqueeze(0)
             hit_cache = tree_buffer.verified_update_for_target_model(correct_ids_index_path, new_sample_token,
                                                          root_index=root_index)
-            correct_ids_index_path = torch.tensor(correct_ids_index_path, device=self.device)
             # hit_cache 如果不为 false 则其为 一个 tensor 里面表示 new_token_idx
             if hit_cache is not False:
                 # 命中cache
@@ -928,7 +925,7 @@ class DecodingModel(nn.Module):
             # 5.  rollback kv_cache 不能算上 新 sample 出来的token
             model.rollback(output_token_ids.shape[1] - 1)
             best_candidates, picked_index, root_index = tree_buffer.get_candidates_for_target_model()
-            best_candidates = torch.tensor(best_candidates, device=self.device, dtype=torch.int).unsqueeze(0)
+            best_candidates = best_candidates.unsqueeze(0)
             best_candidates = torch.cat([new_sample_token.unsqueeze(0), best_candidates], dim=-1)
 
         color_print(

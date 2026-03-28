@@ -159,8 +159,8 @@ class CacheManager:
 
 
     def update_tree_buffer(self,
-                           correct_ids_index_path: list,
+                           correct_ids_index_path: torch.Tensor,
                            new_sample_token_id: torch.Tensor,
-                           root_index: int
+                           root_index: int | torch.Tensor
                            ) -> torch.Tensor | bool:
         return self.tree_buffer.verified_update_for_target_model(correct_ids_index_path, new_sample_token_id, root_index)
