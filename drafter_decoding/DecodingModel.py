@@ -953,18 +953,37 @@ class DecodingModel(nn.Module):
         if tokens_len == 0:
             self._kv_cache_truncate(start)
             return
-        indices = torch.arange(correct_ids_index_path.numel(), device=correct_ids_index_path.device,
-                               dtype=correct_ids_index_path.dtype)
-        indices = start + correct_ids_index_path + indices * nodes_per_layer
-        if not is_reject:
-            rest_kv = torch.arange(start + nodes_per_layer * tokens_len, self.past_key_values[0][0].shape[2],
-                                   device=indices.device)
-            indices = torch.cat([indices, rest_kv], dim=0)
+        current_cache_len = int(self.current_length_data[0].item())
+        step_indices = torch.arange(tokens_len, device=correct_ids_index_path.device, dtype=torch.long)
+        path_indices = start + correct_ids_index_path.to(dtype=torch.long) + step_indices * nodes_per_layer
+
+        compact_shift = nodes_per_layer * tokens_len - tokens_len
+        rest_src_start = start + nodes_per_layer * tokens_len
+        rest_len = 0
+        if not is_reject and rest_src_start < current_cache_len:
+            rest_len = current_cache_len - rest_src_start
+        new_cache_len = start + tokens_len + rest_len
+
         for data in self.past_key_values_data_list:
-            tgt = data[..., indices.to(data.device), :]
-            dst = data[..., start: start + indices.size(0), :]
-            dst.copy_(tgt, non_blocking=True)
-        self.current_length_data.fill_(start + indices.size(0))
+            local_path_indices = path_indices.to(data.device, non_blocking=True)
+            # Gather only accepted-path KV to avoid allocating a large "path + tail" temporary tensor.
+            selected = data[..., local_path_indices, :]
+
+            if rest_len > 0 and compact_shift > 0:
+                dst_start = start + tokens_len
+                # Overlap-safe move: copy tail in chunks where chunk_len <= shift.
+                chunk_size = compact_shift
+                offset = 0
+                while offset < rest_len:
+                    chunk_len = min(chunk_size, rest_len - offset)
+                    src = data[..., rest_src_start + offset:rest_src_start + offset + chunk_len, :]
+                    dst = data[..., dst_start + offset:dst_start + offset + chunk_len, :]
+                    dst.copy_(src, non_blocking=True)
+                    offset += chunk_len
+
+            data[..., start:start + tokens_len, :].copy_(selected, non_blocking=True)
+
+        self.current_length_data.fill_(new_cache_len)
         # 更新 verified_len
         self.verified_len += tokens_len
 
