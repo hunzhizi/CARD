@@ -683,6 +683,8 @@ class DecodingModel(nn.Module):
                 dist.send(query_flag, dst=Config.DRAFTER_RANK)
                 cache_manager.recv_buffer_for_target_model()
                 cache_manager.update_cache_for_target_model()
+            # prefetch next tree snapshot while generating current step
+            cache_manager.recv_buffer_for_target_model()
             # 1. query cache
             best_candidates, picked_index, root_index = cache_manager.query_cache()
             # color_print(f"tree size 大小为{tree_buffer.size}\ntarget model 查询cache 结果为best_candidates, picked_index, root_index:{best_candidates, picked_index, root_index}",self.rank)
@@ -694,7 +696,6 @@ class DecodingModel(nn.Module):
                 best_candidates = torch.cat([new_sample_token.unsqueeze(0),best_candidates],dim=-1)
             token_ids = model.generate(best_candidates)
             # color_print(f"target model 生成 token_ids:{token_ids}",self.rank)
-            cache_manager.recv_buffer_for_target_model()
             # [debug]
             # 1d token_ids
             # 保存输出
@@ -783,6 +784,9 @@ class DecodingModel(nn.Module):
                     dist.send(query_flag, dst=Config.DRAFTER_RANK)
                     cache_manager.recv_buffer_for_target_model()
                     cache_manager.update_cache_for_target_model()
+            with self.inference_data.communication_timer:
+                # prefetch next tree snapshot while generating current step
+                cache_manager.recv_buffer_for_target_model()
             # 1. query cache
             with self.inference_data.verification_timer:
                 best_candidates, picked_index, root_index = cache_manager.query_cache()
@@ -796,7 +800,6 @@ class DecodingModel(nn.Module):
                 token_ids = model.generate(best_candidates)
                 time.sleep(100)
 
-            cache_manager.recv_buffer_for_target_model()
             # [debug]
             # 1d token_ids
             # 保存输出

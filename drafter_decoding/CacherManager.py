@@ -44,6 +44,7 @@ class CacheManager:
         self.handshake_flag = torch.zeros(1,device=device,dtype=torch.int)
         self.combination_buffer = torch.zeros(tree.buffer_capacity,tree.nodes_per_layer * 4 + 1, device=self.device)
         self.work = None
+        self._target_recv_pending = False
         self.lock = threading.Lock()
         # _get_recv_thread() needs init lock first
         self._get_recv_thread()
@@ -147,11 +148,17 @@ class CacheManager:
         return None
 
     def recv_buffer_for_target_model(self):
+        if self._target_recv_pending:
+            return
         self.work = dist.irecv(self.combination_buffer,src=Config.DRAFTER_RANK)
+        self._target_recv_pending = True
 
     def update_cache_for_target_model(self):
+        if not self._target_recv_pending or self.work is None:
+            return
         self.work.wait()
         self.tree_buffer.update_cache_for_target_model(self.combination_buffer)
+        self._target_recv_pending = False
 
     def query_cache(self):
         '''用于进行tree_buffer 的cache 选择 for target model and calibration dataset'''
