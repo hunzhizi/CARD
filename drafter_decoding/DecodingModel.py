@@ -717,15 +717,15 @@ class DecodingModel(nn.Module):
             if hit_cache is not False:
                 # 命中cache
                 #   3.1 acc (could find a path in cache)
-                seq_len = torch.tensor(token_ids.shape[0], device=self.device).unsqueeze(0)
-                pad = torch.tensor(-1, device=self.device).unsqueeze(0)
+                seq_len = token_ids.new_tensor([token_ids.shape[0]], dtype=torch.int)
+                pad = token_ids.new_tensor([-1], dtype=torch.int)
                 send_msg = torch.cat([seq_len, pad, correct_ids_index_path, hit_cache], dim=-1).to(torch.int)
             else:
                 # 未命中，发送格式
                 # index[0] = -1 序列被拒绝
                 # index[1] 被拒绝后的token
                 #   3.2 reject  (could not find a path in cache)
-                seq_len = torch.tensor(correct_ids_index_path.shape[0], device=self.device).unsqueeze(0)
+                seq_len = token_ids.new_tensor([correct_ids_index_path.shape[0]], dtype=torch.int)
                 # color_print(f"seq_len, new_sample_token, correct_ids_index_path is {seq_len, new_sample_token, correct_ids_index_path}",self.rank)
                 send_msg = torch.cat([seq_len, new_sample_token, correct_ids_index_path], dim=-1).to(torch.int)
 
@@ -736,7 +736,7 @@ class DecodingModel(nn.Module):
             dist.send(send_verified_index_buffer, dst=Config.DRAFTER_RANK)
             # currently send a 1-d tensor todo to align the dim with the receiver
             # after the last communication , check if to end. 一定在这个位置 check，要不然会不正常结束
-            if self.tokenizer.eos_token_id in token_ids.tolist():
+            if self.tokenizer.eos_token_id is not None and torch.any(token_ids == self.tokenizer.eos_token_id):
                 break
             # 5.  rollback kv_cache 不能算上 新 sample 出来的token
             model.rollback(output_token_ids.shape[1] - 1)
@@ -821,18 +821,18 @@ class DecodingModel(nn.Module):
                 if hit_cache is not False:
                     # 命中cache
                     #   3.1 acc (could find a path in cache)
-                    seq_len = torch.tensor(token_ids.shape[0], device=self.device).unsqueeze(0)
-                    pad = torch.tensor(-1, device=self.device).unsqueeze(0)
+                    seq_len = token_ids.new_tensor([token_ids.shape[0]], dtype=torch.int)
+                    pad = token_ids.new_tensor([-1], dtype=torch.int)
                     send_msg = torch.cat([seq_len, pad, correct_ids_index_path, hit_cache], dim=-1).to(torch.int)
-                    self.inference_data.add_acc(seq_len.item() - 1)
+                    self.inference_data.add_acc(token_ids.shape[0] - 1)
                 else:
                     # 未命中，发送格式
                     # index[0] = -1 序列被拒绝
                     # index[1] 被拒绝后的token
                     #   3.2 reject  (could not find a path in cache)
-                    seq_len = torch.tensor(correct_ids_index_path.shape[0], device=self.device).unsqueeze(0)
+                    seq_len = token_ids.new_tensor([correct_ids_index_path.shape[0]], dtype=torch.int)
                     send_msg = torch.cat([seq_len, new_sample_token, correct_ids_index_path], dim=-1).to(torch.int)
-                    self.inference_data.add_acc(seq_len.item())
+                    self.inference_data.add_acc(correct_ids_index_path.shape[0])
                     self.inference_data.add_reject()
 
             # 4. isend message including index info to drafter
@@ -843,7 +843,7 @@ class DecodingModel(nn.Module):
                 dist.send(send_verified_index_buffer, dst=Config.DRAFTER_RANK)
             # currently send a 1-d tensor todo to align the dim with the receiver
             # after the last communication , check if to end. 一定在这个位置 check，要不然会不正常结束
-            if self.tokenizer.eos_token_id in token_ids.tolist():
+            if self.tokenizer.eos_token_id is not None and torch.any(token_ids == self.tokenizer.eos_token_id):
                 break
             # 5.  rollback kv_cache 不能算上 新 sample 出来的token
             with self.inference_data.verification_timer:
@@ -904,20 +904,20 @@ class DecodingModel(nn.Module):
             if hit_cache is not False:
                 # 命中cache
                 #   3.1 acc (could find a path in cache)
-                seq_len = torch.tensor(token_ids.shape[0], device=self.device).unsqueeze(0)
-                pad = torch.tensor(-1, device=self.device).unsqueeze(0)
+                seq_len = token_ids.new_tensor([token_ids.shape[0]], dtype=torch.int)
+                pad = token_ids.new_tensor([-1], dtype=torch.int)
                 send_msg = torch.cat([seq_len, pad, correct_ids_index_path, hit_cache], dim=-1).to(torch.int)
-                self.inference_data.add_acc(seq_len.item() - 1)
+                self.inference_data.add_acc(token_ids.shape[0] - 1)
             else:
                 # 未命中，发送格式
                 # index[0] = -1 序列被拒绝
                 # index[1] 被拒绝后的token
                 #   3.2 reject  (could not find a path in cache)
-                seq_len = torch.tensor(correct_ids_index_path.shape[0], device=self.device).unsqueeze(0)
+                seq_len = token_ids.new_tensor([correct_ids_index_path.shape[0]], dtype=torch.int)
                 send_msg = torch.cat([seq_len, new_sample_token, correct_ids_index_path], dim=-1).to(torch.int)
-                self.inference_data.add_acc(seq_len.item())
+                self.inference_data.add_acc(correct_ids_index_path.shape[0])
                 self.inference_data.add_reject()
-            if self.tokenizer.eos_token_id in token_ids.tolist():
+            if self.tokenizer.eos_token_id is not None and torch.any(token_ids == self.tokenizer.eos_token_id):
                 send_verified_index_buffer[0] = -1
                 dist.send(send_verified_index_buffer, dst=Config.DRAFTER_RANK)
                 break
