@@ -48,13 +48,9 @@ class EvalHumaneval(DecodingModel):
         text = input_text.strip()
         return text
 
-    def postprocess(self, input_text, output_text):
-        if output_text.startswith(self.tokenizer.bos_token):
-            generation = output_text[len(input_text) + len(
-                self.tokenizer.bos_token) + 1:]  # tokenizer will add a '<s> ' at the beginning of the text.
-        else:
-            generation = output_text[len(input_text):]
+    def postprocess(self, input_text, generation):
         stop_words = ["\nclass", "\ndef", "\n#", "\n@", "\nprint", "\nif", "\n```", self.tokenizer.eos_token]
+        stop_words = [w for w in stop_words if isinstance(w, str) and len(w) > 0]
         for stop_word in stop_words:
             if stop_word in generation:
                 next_line = generation.index(stop_word)
@@ -94,7 +90,12 @@ class EvalHumaneval(DecodingModel):
                 torch.cuda.synchronize()
                 dist.barrier()
                 if self.is_target_model:
-                    output = self.postprocess(datum["input_text"], self.tokenizer.decode(generate_ids[0, :]))
+                    generation = self.tokenizer.decode(
+                        generate_ids[0, input_ids.shape[1]:],
+                        skip_special_tokens=False,
+                        clean_up_tokenization_spaces=False,
+                    )
+                    output = self.postprocess(datum["input_text"], generation)
                     out_f.write(json.dumps({"task_id": datum["task_id"], "time": end_time - start_time,
                                             "new_tokens": generate_ids.shape[1] - input_ids.shape[1],
                                             "completion": output}, ensure_ascii=False) + "\n")

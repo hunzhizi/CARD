@@ -60,8 +60,33 @@ class EvalMGSM(DecodingModel):
         text = self.prompt + "Question: " + input_text + "\n\n" + "Answer:"
         return text
 
-    def postprocess(self, input_text, output_text):
-        pass
+    def postprocess(self, input_text, generation_text):
+        text = generation_text
+
+        # Remove tokenizer special tokens if they appear in decoded text.
+        for special_token in self.tokenizer.special_tokens_map.values():
+            if isinstance(special_token, list):
+                for tok in special_token:
+                    if isinstance(tok, str) and len(tok) > 0:
+                        text = text.replace(tok, "")
+            elif isinstance(special_token, str) and len(special_token) > 0:
+                text = text.replace(special_token, "")
+
+        # MGSM few-shot style may loop back to next QA pair when EOS is not emitted.
+        # Keep only the first answer span.
+        stop_markers = [
+            "\nQuestion:",
+            "\n\nQuestion:",
+            "\n问题：",
+            "\n\n问题：",
+        ]
+        for marker in stop_markers:
+            pos = text.find(marker)
+            if pos != -1:
+                text = text[:pos]
+                break
+
+        return text.strip()
 
     @torch.no_grad()
     def eval(self):
@@ -92,10 +117,15 @@ class EvalMGSM(DecodingModel):
                 torch.cuda.synchronize()
                 dist.barrier()
                 if self.is_target_model:
+                    generation_text = self.tokenizer.decode(
+                        generate_ids[0, input_ids.shape[1]:],
+                        skip_special_tokens=False,
+                        clean_up_tokenization_spaces=False,
+                    )
                     out_f.write(json.dumps(
                         {"question_id": idx, "category": datum["category"], "time": end_time - start_time,
                          "num_new_tokens": generate_ids.shape[1] - input_ids.shape[1],
-                         "answer": self.tokenizer.decode(generate_ids[0, :], skip_special_tokens=True)},
+                         "answer": self.postprocess(datum["input_text"], generation_text)},
                         ensure_ascii=False) + "\n")
                 out_f.flush()
 

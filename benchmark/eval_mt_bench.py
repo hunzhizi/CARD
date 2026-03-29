@@ -41,7 +41,10 @@ class EvalMTBench(DecodingModel):
         self.seed_set = set()
 
         self.model_id = "llama-3.1"
-        if "Llama-2" in self.parser_args.target_model_dir :
+        target_model_dir_lower = self.parser_args.target_model_dir.lower()
+        if "qwen3" in target_model_dir_lower:
+            self.model_id = "qwen3"
+        elif "Llama-2" in self.parser_args.target_model_dir:
             self.model_id = "llama-2-chat"
         # elif "vicuna" in self.parser_args.draft_model and "vicuna" in self.parser_args.target_model:
         #     self.model_id = "vicuna"
@@ -66,6 +69,45 @@ class EvalMTBench(DecodingModel):
     def postprocess(self, input_text, output_text):
         pass
 
+    def _build_chat_input_ids(self, messages, question_text):
+        messages.append({
+            "role": "user",
+            "content": question_text
+        })
+        if self.model_id == "qwen3":
+            try:
+                prompt = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=bool(self.enable_thinking),
+                )
+            except TypeError:
+                prompt = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+                if self.enable_thinking is False:
+                    print("Warning: current tokenizer does not support `enable_thinking`; output may still contain thinking blocks.")
+        else:
+            prompt = self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        return self.tokenizer(prompt, return_tensors="pt", add_special_tokens=False).input_ids.to(self.device)
+
+    def _clean_output_text(self, output_text: str) -> str:
+        for special_token in self.tokenizer.special_tokens_map.values():
+            if isinstance(special_token, list):
+                for special_tok in special_token:
+                    if isinstance(special_tok, str) and len(special_tok) > 0:
+                        output_text = output_text.replace(special_tok, "")
+            elif isinstance(special_token, str) and len(special_token) > 0:
+                output_text = output_text.replace(special_token, "")
+        return output_text.strip()
+
     @torch.no_grad()
     def eval(self):
         out_path = os.path.join(self.parser_args.exp_name, f"{self.parser_args.eval_mode}_mt_bench.jsonl")
@@ -80,11 +122,15 @@ class EvalMTBench(DecodingModel):
                     self.seed = random.randint(0, 1000000)
                 seed_everything(self.seed)
 
+                messages = None
+                conv = None
                 if self.model_id == "llama-3.1":
                     messages = [
                         {"role": "system",
                          "content": "You are a helpful, respectful and honest assistant. Always answer as helpfully as possible, while being safe.  Your answers should not include any harmful, unethical, racist, sexist, toxic, dangerous, or illegal content. Please ensure that your responses are socially unbiased and positive in nature.\n\nIf a question does not make any sense, or is not factually coherent, explain why instead of answering something not correct. If you don't know the answer to a question, please don't share false information."},
                     ]
+                elif self.model_id == "qwen3":
+                    messages = []
                 else:
                     conv = get_conversation_template(self.model_id)
                     if self.model_id == "llama-2-chat":
@@ -97,18 +143,8 @@ class EvalMTBench(DecodingModel):
                 for turn_idx in range(len(question["turns"])):
                     qs = question["turns"][turn_idx]
 
-                    if self.model_id == "llama-3.1":
-                        messages.append({
-                            "role": "user",
-                            "content": qs
-                        })
-                        prompt = self.tokenizer.apply_chat_template(
-                            messages,
-                            tokenize=False,
-                            add_generation_prompt=True,
-                        )
-                        input_ids = torch.tensor(self.tokenizer([prompt], add_special_tokens=False, ).input_ids).to(self.device)
-
+                    if self.model_id in ("llama-3.1", "qwen3"):
+                        input_ids = self._build_chat_input_ids(messages, qs)
                     else:
                         conv.append_message(conv.roles[0], qs)
                         conv.append_message(conv.roles[1], None)
@@ -129,23 +165,30 @@ class EvalMTBench(DecodingModel):
                         end_time = time.time()
                     torch.cuda.synchronize()
                     dist.barrier()
+                    output_text = None
                     if self.is_target_model:
-                        output_text = self.tokenizer.decode(output_ids[0], spaces_between_special_tokens=False)
+                        output_text = self.tokenizer.decode(
+                            output_ids[0, input_ids.shape[1]:],
+                            skip_special_tokens=False,
+                            clean_up_tokenization_spaces=False,
+                        )
+                        output_text = self._clean_output_text(output_text)
 
-                        for special_token in self.tokenizer.special_tokens_map.values():
-                            if isinstance(special_token, list):
-                                for special_tok in special_token:
-                                    output_text = output_text.replace(special_tok, "")
-                            else:
-                                output_text = output_text.replace(special_token, "")
-                        output_text = output_text.strip()
-                        if self.model_id == "llama-3.1":
-                            messages.append({
-                                "role": "assistant",
-                                "content": output_text
-                            })
-                        else:
-                            conv.messages[-1][-1] = output_text
+                    # Keep multi-turn dialog state identical on drafter/target.
+                    if self.parser_args.eval_mode == "two_model":
+                        synced_text = [output_text]
+                        dist.broadcast_object_list(synced_text, src=Config.TARGET_MODEL_RANK)
+                        output_text = synced_text[0]
+
+                    if self.model_id in ("llama-3.1", "qwen3"):
+                        messages.append({
+                            "role": "assistant",
+                            "content": output_text
+                        })
+                    else:
+                        conv.messages[-1][-1] = output_text
+
+                    if self.is_target_model:
                         turns.append(output_text)
                         wall_time.append(end_time - start_time)
                         num_token.append(output_ids.shape[1] - input_ids.shape[1])

@@ -19,8 +19,7 @@ class ParallelDecodingModel(DecodingModel):
         )
         is_qwen3 = "qwen3" in self.parser_args.target_model_dir.lower()
         prompt = (
-            "给我讲一个关于小熊的故事，适合3-6岁儿童阅读，"
-            "语言简单，有重复句和拟声词。"
+            "A man lives on the 10th floor. He takes the elevator down to the 1st floor every morning. When returning, he only goes up to the 7th floor and walks the rest, except on rainy days. Explain the logical reason."
         )
 
         if is_qwen3 and hasattr(self.tokenizer, "apply_chat_template"):

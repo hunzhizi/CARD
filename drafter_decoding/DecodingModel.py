@@ -239,11 +239,24 @@ class DecodingModel(nn.Module):
 
     def process_tree_mask(self, tree_attention_mask, init_len):
         # todo 考虑封装到 Tree 中
-        attention_mask = torch.full((tree_attention_mask.size(0), init_len), 0, device=tree_attention_mask.device)
-        tree_mask = torch.where(tree_attention_mask == 0, torch.finfo(torch.float32).min, 0)
-        attention_mask = torch.cat([attention_mask, tree_mask], dim=-1)
-        attention_mask = attention_mask[None, None, :, :]
-        return attention_mask
+        rows, tree_cols = tree_attention_mask.shape
+        # Qwen path benefits from lower-bandwidth mask dtype; keep Llama path in float32.
+        if self.is_qwen:
+            mask_dtype = self.model.dtype
+        if self.is_llama:
+            mask_dtype = torch.float32
+
+        min_value = torch.finfo(mask_dtype).min
+        attention_mask = torch.zeros(
+            (rows, init_len + tree_cols),
+            device=tree_attention_mask.device,
+            dtype=mask_dtype,
+        )
+
+        # tree_attention_mask uses 1 as keep, 0 as masked.
+        tree_keep = tree_attention_mask.to(dtype=torch.bool)
+        attention_mask[:, init_len:] = (~tree_keep).to(mask_dtype) * min_value
+        return attention_mask.unsqueeze(0).unsqueeze(0)
 
     def _use_sampling(self) -> bool:
         return self.temperature > 1e-5
@@ -902,7 +915,7 @@ class DecodingModel(nn.Module):
         # create tree ,start recv cache
         tree_buffer = Tree(input_ids.shape[1], self.device, nodes_per_layer, max_depth)
 
-        # cache_manager = CacheManager(self.world_size, self.rank, self.device, tree_buffer, is_target_model=True)
+        eos_id = self.tokenizer.eos_token_id
 
         # prefill phase merged into decoding phase
         init_len = input_ids.shape[1]
@@ -953,7 +966,7 @@ class DecodingModel(nn.Module):
                 send_msg = torch.cat([seq_len, new_sample_token, correct_ids_index_path], dim=-1).to(torch.int)
                 self.inference_data.add_acc(correct_ids_index_path.shape[0])
                 self.inference_data.add_reject()
-            if self.tokenizer.eos_token_id is not None and torch.any(token_ids == self.tokenizer.eos_token_id):
+            if eos_id is not None and torch.any(token_ids == eos_id).any().item():
                 send_verified_index_buffer[0] = -1
                 dist.send(send_verified_index_buffer, dst=Config.DRAFTER_RANK)
                 break
