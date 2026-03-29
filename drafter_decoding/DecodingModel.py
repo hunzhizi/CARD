@@ -76,6 +76,7 @@ class DecodingModel(nn.Module):
             self.temperature = parser_args.temperature
             self.top_k = parser_args.top_k
             self.top_p = parser_args.top_p
+            self.enable_thinking = parser_args.enable_thinking
             self.branch_prediction_num = parser_args.branch_prediction_num
             self.drafters_num = len(parser_args.draft_models_dir)
             self.target_model_rank_num = self.drafters_num
@@ -93,6 +94,10 @@ class DecodingModel(nn.Module):
         self.model_name_or_path = model_name_or_path
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_name_or_path)
         self.verified_len: int = 0
+        self.temperature = 0.0
+        self.top_k = 0
+        self.top_p = 1.0
+        self.enable_thinking = True
 
     def _init_two_model_config(self) -> None:
         color_print(f"初始化", self.rank)
@@ -174,12 +179,21 @@ class DecodingModel(nn.Module):
                     "model.rotary_emb": "cuda:1",
                     "lm_head": "cuda:1",
                 }
-            self.model = KVLlamaForCausalLM.from_pretrained(
-                self.parser_args.target_model_dir,
-                device_map=device_map,
-                torch_dtype=torch.bfloat16,
-                trust_remote_code=True,
-            ).eval()
+            if self.is_qwen:
+                # Qwen single-model baseline uses native HF model/cache semantics.
+                self.model = AutoModelForCausalLM.from_pretrained(
+                    self.parser_args.target_model_dir,
+                    device_map=device_map,
+                    torch_dtype=torch.bfloat16,
+                    trust_remote_code=True,
+                ).eval()
+            elif self.is_llama:
+                self.model = KVLlamaForCausalLM.from_pretrained(
+                    self.parser_args.target_model_dir,
+                    device_map=device_map,
+                    torch_dtype=torch.bfloat16,
+                    trust_remote_code=True,
+                ).eval()
 
     def get_tokenizer(self):
         return self.tokenizer
@@ -230,6 +244,45 @@ class DecodingModel(nn.Module):
         attention_mask = torch.cat([attention_mask, tree_mask], dim=-1)
         attention_mask = attention_mask[None, None, :, :]
         return attention_mask
+
+    def _use_sampling(self) -> bool:
+        return self.temperature > 1e-5
+
+    def _select_next_token(self, logits: torch.Tensor) -> torch.Tensor:
+        next_token_logits = logits[:, -1, :]
+        if not self._use_sampling():
+            return torch.argmax(next_token_logits, dim=-1, keepdim=True)
+
+        if self.temperature > 1e-5 and self.temperature != 1.0:
+            next_token_logits = next_token_logits / self.temperature
+
+        if self.top_k > 0:
+            top_k = min(self.top_k, next_token_logits.size(-1))
+            kth = torch.topk(next_token_logits, top_k, dim=-1).values[..., -1, None]
+            next_token_logits = torch.where(
+                next_token_logits < kth,
+                torch.full_like(next_token_logits, float("-inf")),
+                next_token_logits,
+            )
+
+        if 0.0 < self.top_p < 1.0:
+            sorted_logits, sorted_indices = torch.sort(next_token_logits, descending=True, dim=-1)
+            sorted_probs = torch.softmax(sorted_logits, dim=-1)
+            cumulative_probs = torch.cumsum(sorted_probs, dim=-1)
+            sorted_indices_to_remove = cumulative_probs > self.top_p
+            sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
+            sorted_indices_to_remove[..., 0] = False
+            indices_to_remove = torch.zeros_like(next_token_logits, dtype=torch.bool)
+            indices_to_remove.scatter_(dim=-1, index=sorted_indices, src=sorted_indices_to_remove)
+            next_token_logits = next_token_logits.masked_fill(indices_to_remove, float("-inf"))
+
+        probs = torch.softmax(next_token_logits, dim=-1)
+        probs = torch.nan_to_num(probs, nan=0.0, posinf=0.0, neginf=0.0)
+        probs_sum = probs.sum(dim=-1, keepdim=True)
+        if torch.any(probs_sum.squeeze(-1) <= 0):
+            return torch.argmax(next_token_logits, dim=-1, keepdim=True)
+        probs = probs / probs_sum
+        return torch.multinomial(probs, num_samples=1)
 
     @torch.no_grad()
     def autoregressive_decoding_native(self,
@@ -467,7 +520,9 @@ class DecodingModel(nn.Module):
                 input_ids=input_ids,
                 attention_mask=tree_attention_mask,
                 past_key_values=past_key_values,
+                position_ids=position_ids.unsqueeze(0),
                 cache_position=position_ids,
+                use_cache=True,
             )
             # 测试回滚效果
             if tree.size >= 2:
@@ -501,16 +556,71 @@ class DecodingModel(nn.Module):
 
     @torch.no_grad
     def autoregressive_decoding(self,input_ids: torch.Tensor):
-        input_ids = input_ids.clone()
+        input_ids = input_ids.clone().to(self.device)
         init_len = input_ids.shape[1]
         generate_ids = input_ids.clone()
+        model_type = str(getattr(getattr(self.model, "config", None), "model_type", "")).lower()
+        use_qwen_native_cache = self.is_qwen and ("qwen" in model_type)
 
-        # Initialize the past key and value states
+        # Qwen path: use native Transformers cache semantics.
+        if use_qwen_native_cache:
+            attention_mask = torch.ones_like(input_ids, dtype=torch.long, device=input_ids.device)
+            outputs = self.model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                use_cache=True,
+            )
+            logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
+            past_key_values = outputs.past_key_values if hasattr(outputs, "past_key_values") else outputs[1]
+            if past_key_values is None:
+                raise RuntimeError(
+                    "Qwen native-cache path expected `outputs.past_key_values`, but got None. "
+                    "Please ensure the loaded model supports `use_cache=True`."
+                )
+
+            input_ids = self._select_next_token(logits)
+            generate_ids = torch.cat([generate_ids, input_ids], dim=-1)
+            attention_mask = torch.cat(
+                [attention_mask, torch.ones((attention_mask.size(0), 1), dtype=attention_mask.dtype, device=attention_mask.device)],
+                dim=-1,
+            )
+
+            start = time.perf_counter()
+            while generate_ids.shape[1] - init_len < self.max_tokens:
+                outputs = self.model(
+                    input_ids=input_ids,
+                    attention_mask=attention_mask,
+                    past_key_values=past_key_values,
+                    use_cache=True,
+                )
+                logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
+                past_key_values = outputs.past_key_values if hasattr(outputs, "past_key_values") else outputs[1]
+
+                input_ids = self._select_next_token(logits)
+                generate_ids = torch.cat([generate_ids, input_ids], dim=-1)
+                attention_mask = torch.cat(
+                    [attention_mask, torch.ones((attention_mask.size(0), 1), dtype=attention_mask.dtype, device=attention_mask.device)],
+                    dim=-1,
+                )
+                if self.tokenizer.eos_token_id is not None and input_ids[0][0].item() == self.tokenizer.eos_token_id:
+                    break
+
+            end = time.perf_counter()
+            gap = end - start
+            generated_text = self.tokenizer.decode(
+                generate_ids[0][init_len:],
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=False,
+            )
+            print(generated_text)
+            color_print(f"total time is {gap} \n tokens per sec is {(generate_ids.shape[1]- init_len)/gap}")
+            return generate_ids
+
+        # Llama path: keep project-specific preallocated KV cache workflow.
         if hasattr(self, "past_key_values"):
             past_key_values = self.past_key_values
             past_key_values_data = self.past_key_values_data_list
             current_length_data = self.current_length_data
-            # Reset the past key and value states
             current_length_data.zero_()
         else:
             (
@@ -521,37 +631,38 @@ class DecodingModel(nn.Module):
             self.past_key_values = past_key_values
             self.past_key_values_data_list = past_key_values_data
             self.current_length_data = current_length_data
+
         outputs = self.model(
             input_ids=input_ids,
             past_key_values=past_key_values,
         )
-        input_ids = torch.argmax(outputs[0][0, -1], dim=-1)
-        input_ids = input_ids.unsqueeze(0).unsqueeze(0)
+        logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
+        input_ids = self._select_next_token(logits)
         generate_ids = torch.cat([generate_ids, input_ids], dim=-1)
+
         start = time.perf_counter()
-        while generate_ids.shape[1]- init_len < self.max_tokens:
-            if self.is_llama:
-                outputs = self.model(
-                    input_ids=input_ids,
-                    past_key_values=past_key_values,
-                )
-            elif self.is_qwen:
-                outputs = self.model(
-                    input_ids=input_ids,
-                    past_key_values=past_key_values,
-                )
-            input_ids = torch.argmax(outputs[0][0, -1], dim=-1)
-            input_ids = input_ids.unsqueeze(0).unsqueeze(0)
+        while generate_ids.shape[1] - init_len < self.max_tokens:
+            outputs = self.model(
+                input_ids=input_ids,
+                past_key_values=past_key_values,
+            )
+            logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
+            input_ids = self._select_next_token(logits)
             generate_ids = torch.cat([generate_ids, input_ids], dim=-1)
             if self.tokenizer.eos_token_id is not None and input_ids[0][0].item() == self.tokenizer.eos_token_id:
-                # print("EOS token generated. Stopping.")
                 break
 
-        print(self.tokenizer.decode(generate_ids[0]))
+        generated_text = self.tokenizer.decode(
+            generate_ids[0][init_len:],
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )
+        print(generated_text)
         end = time.perf_counter()
         gap = end - start
         color_print(f"total time is {gap} \n tokens per sec is {(generate_ids.shape[1]- init_len)/gap}")
         return generate_ids
+
     # draft 是一个不断进行树状起草的函数，采用预先分配的kv cache 进行起草工作
     @torch.no_grad()
     def draft(self,
@@ -596,6 +707,7 @@ class DecodingModel(nn.Module):
             outputs = self.model(
                 input_ids=input_ids,
                 past_key_values=past_key_values,
+                use_cache=True,
             )
         # init_len用于制作掩码
         init_len = input_ids.shape[1]
@@ -625,7 +737,9 @@ class DecodingModel(nn.Module):
                     input_ids=input_ids,
                     attention_mask=tree_attention_mask,
                     past_key_values=past_key_values,
+                    position_ids=position_ids.unsqueeze(0),
                     cache_position=position_ids,
+                    use_cache=True,
                 )
             self.drafter_forward_time += 1
 
@@ -672,7 +786,13 @@ class DecodingModel(nn.Module):
 
         # prefill phase merged into decoding phase
         init_len = input_ids.shape[1]
-        model = KVCacheModel(self.model, init_input_len=init_len)
+        model = KVCacheModel(
+            self.model,
+            init_input_len=init_len,
+            temperature=self.temperature,
+            top_k=self.top_k,
+            top_p=self.top_p,
+        )
         # Initialize the past key and value states
         # input_ids = model.generate(input_ids)
         # decode phase
@@ -786,7 +906,13 @@ class DecodingModel(nn.Module):
 
         # prefill phase merged into decoding phase
         init_len = input_ids.shape[1]
-        model = KVCacheModel(self.model, init_input_len=init_len, temperature=self.temperature)
+        model = KVCacheModel(
+            self.model,
+            init_input_len=init_len,
+            temperature=self.temperature,
+            top_k=self.top_k,
+            top_p=self.top_p,
+        )
         # Initialize the past key and value states
         # input_ids = model.generate(input_ids)
         # decode phase
@@ -925,10 +1051,20 @@ class DecodingModel(nn.Module):
             self._rollback_kv_cache(correct_ids_index_path, tree.nodes_per_layer, is_reject=True)
             input_id = torch.tensor(flag,dtype=torch.int, device=self.device).unsqueeze(0).unsqueeze(0)
             # color_print(f"被拒绝后进行推理的 tokenid is{input_id}",3)
-            outputs = self.model(
-                input_ids=input_id,
-                past_key_values=self.past_key_values,
-            )
+            if self.is_qwen:
+                token_pos = torch.tensor([self.verified_len], dtype=torch.long, device=self.device)
+                outputs = self.model(
+                    input_ids=input_id,
+                    past_key_values=self.past_key_values,
+                    position_ids=token_pos.unsqueeze(0),
+                    cache_position=token_pos,
+                    use_cache=True,
+                )
+            else:
+                outputs = self.model(
+                    input_ids=input_id,
+                    past_key_values=self.past_key_values,
+                )
             self.drafter_forward_time += 1
             # 此时verified_update 在tree会跳过一层layer
             tree.verified_update(correct_ids_index_path, is_reject=True)
@@ -964,7 +1100,9 @@ class DecodingModel(nn.Module):
                     input_ids=input_ids,
                     attention_mask=tree_attention_mask,
                     past_key_values=self.past_key_values,
+                    position_ids=position_ids.unsqueeze(0),
                     cache_position=position_ids,
+                    use_cache=True,
                 )
             # color_print("divergence")
         return outputs

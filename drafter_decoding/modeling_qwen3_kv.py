@@ -458,10 +458,19 @@ class Qwen3Model(Qwen3PreTrainedModel):
             )
 
         if attention_mask is not None:
-            # [bsz, seq_len] -> [bsz, 1, tgt_seq_len, src_seq_len]
-            expanded_attn_mask = _expand_mask(
-                attention_mask, inputs_embeds.dtype, tgt_len=input_shape[-1]
-            ).to(inputs_embeds.device)
+            if attention_mask.dim() == 4:
+                # Tree decoding may pass a pre-expanded additive mask:
+                # [bsz, 1, tgt_seq_len, src_seq_len].
+                expanded_attn_mask = attention_mask.to(inputs_embeds.device)
+            elif attention_mask.dim() == 2:
+                # [bsz, seq_len] -> [bsz, 1, tgt_seq_len, src_seq_len]
+                expanded_attn_mask = _expand_mask(
+                    attention_mask, inputs_embeds.dtype, tgt_len=input_shape[-1]
+                ).to(inputs_embeds.device)
+            else:
+                raise ValueError(
+                    f"`attention_mask` should be 2D or 4D, but got shape {tuple(attention_mask.shape)}"
+                )
             combined_attention_mask = (
                 expanded_attn_mask
                 if combined_attention_mask is None
@@ -521,14 +530,18 @@ class Qwen3Model(Qwen3PreTrainedModel):
             seq_length_with_past = seq_length_with_past + past_key_values_length
 
         if position_ids is None:
-            device = input_ids.device if input_ids is not None else inputs_embeds.device
-            position_ids = torch.arange(
-                past_key_values_length,
-                seq_length + past_key_values_length,
-                dtype=torch.long,
-                device=device,
-            )
-            position_ids = position_ids.unsqueeze(0).view(-1, seq_length)
+            if cache_position is not None:
+                # Keep RoPE positions aligned with external cache positions (tree decoding path).
+                position_ids = cache_position.view(1, -1).long()
+            else:
+                device = input_ids.device if input_ids is not None else inputs_embeds.device
+                position_ids = torch.arange(
+                    past_key_values_length,
+                    seq_length + past_key_values_length,
+                    dtype=torch.long,
+                    device=device,
+                )
+                position_ids = position_ids.unsqueeze(0).view(-1, seq_length)
         else:
             position_ids = position_ids.view(-1, seq_length).long()
 

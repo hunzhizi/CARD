@@ -201,9 +201,24 @@ class KVCacheModel(nn.Module):
             new_tokens = torch.argmax(logits, dim=-1)
             # print(f" new tokens are {new_tokens}")
         else:
-            logits = self.logits_processor(None, logits)
-            probabilities = torch.nn.functional.softmax(logits, dim=-1)[0]
-            new_tokens = torch.multinomial(probabilities, 1).view(1, -1)
+            # HF logits processors expect 2D scores: [batch, vocab].
+            bsz, seq_len, vocab_size = logits.shape
+            logits_2d = logits.reshape(-1, vocab_size)
+            logits_2d = self.logits_processor(None, logits_2d)
+
+            probabilities = torch.nn.functional.softmax(logits_2d, dim=-1)
+            probabilities = torch.nan_to_num(probabilities, nan=0.0, posinf=0.0, neginf=0.0)
+            probs_sum = probabilities.sum(dim=-1, keepdim=True)
+
+            # Keep generation robust if a row becomes numerically invalid after warping.
+            invalid_rows = probs_sum.squeeze(-1) <= 0
+            if torch.any(invalid_rows):
+                sampled = torch.argmax(logits_2d, dim=-1)
+            else:
+                probabilities = probabilities / probs_sum
+                sampled = torch.multinomial(probabilities, 1).squeeze(-1)
+
+            new_tokens = sampled.view(bsz, seq_len)
             # print(f" new tokens are logits_processor {new_tokens}")
             # self.current_verified_len += outputs.logits.size(1)
 

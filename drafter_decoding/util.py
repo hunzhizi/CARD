@@ -10,6 +10,19 @@ import numpy as np
 from drafter_decoding.Config import Config
 
 
+def str2bool(v):
+    if isinstance(v, bool):
+        return v
+    if v is None:
+        return None
+    value = str(v).strip().lower()
+    if value in {"true", "1", "yes", "y", "on"}:
+        return True
+    if value in {"false", "0", "no", "n", "off"}:
+        return False
+    raise argparse.ArgumentTypeError(f"Invalid boolean value: {v}")
+
+
 def seed_everything(seed: int):
     "set all random seed for reproducible results."
     random.seed(seed)
@@ -85,6 +98,12 @@ def parse_arguments():
     parser.add_argument('--temperature', type=float, default=0, help='temperature for generating new tokens.')
     parser.add_argument('--top_k', type=int, default=0, help='top_k for ungreedy sampling strategy.')
     parser.add_argument('--top_p', type=float, default=0.95, help='top_p for ungreedy sampling strategy.')
+    parser.add_argument(
+        '--enable_thinking',
+        type=str2bool,
+        default=True,
+        help='Qwen3 thinking switch used in chat template.',
+    )
     # 框架设置相关
     parser.add_argument("--branch-prediction-num", type=int, default=2, help="branch prediction number for smallest drafter.")
     parser.add_argument("--nodes_per_layer", type=int, default=20, help="tree buffer's nodes number per layer.")
