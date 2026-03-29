@@ -106,17 +106,61 @@ class KVCacheModel(nn.Module):
     @torch.no_grad()
     def rollback(self, end_pos: int):
         assert self._past_key_values is not None, "past_key_values is None"
-
-        self._past_key_values = [
-            (k[..., :end_pos, :], v[..., :end_pos, :])
-            for k, v in self._past_key_values
-        ]
+        self._past_key_values = self._truncate_past_key_values(self._past_key_values, end_pos)
         self.current_verified_len = end_pos
+
+    def _truncate_past_key_values(self, past_key_values, end_pos: int):
+        # New Transformers cache API (DynamicCache/StaticCache).
+        crop_fn = getattr(past_key_values, "crop", None)
+        if callable(crop_fn):
+            crop_fn(end_pos)
+            return past_key_values
+
+        truncate_fn = getattr(past_key_values, "truncate", None)
+        if callable(truncate_fn):
+            truncate_fn(end_pos)
+            return past_key_values
+
+        # Some cache classes expose raw key/value lists.
+        key_cache = getattr(past_key_values, "key_cache", None)
+        value_cache = getattr(past_key_values, "value_cache", None)
+        if key_cache is not None and value_cache is not None:
+            for i in range(len(key_cache)):
+                key_cache[i] = key_cache[i][..., :end_pos, :]
+                value_cache[i] = value_cache[i][..., :end_pos, :]
+            return past_key_values
+
+        # Legacy cache format: tuple/list of (k, v).
+        if isinstance(past_key_values, (list, tuple)):
+            return self._truncate_legacy_cache(past_key_values, end_pos)
+
+        # Fallback: convert to legacy cache, truncate, then convert back.
+        to_legacy_fn = getattr(past_key_values, "to_legacy_cache", None)
+        from_legacy_fn = getattr(type(past_key_values), "from_legacy_cache", None)
+        if callable(to_legacy_fn) and callable(from_legacy_fn):
+            legacy_cache = to_legacy_fn()
+            truncated_legacy = self._truncate_legacy_cache(legacy_cache, end_pos)
+            return from_legacy_fn(truncated_legacy)
+
+        raise TypeError(
+            f"Unsupported `past_key_values` type: {type(past_key_values)}. "
+            "Expected Transformers Cache or legacy (k, v) tuples."
+        )
+
+    @staticmethod
+    def _truncate_legacy_cache(past_key_values, end_pos: int):
+        truncated = [
+            (k[..., :end_pos, :], v[..., :end_pos, :])
+            for k, v in past_key_values
+        ]
+        if isinstance(past_key_values, tuple):
+            return tuple(truncated)
+        return truncated
 
     def _forward_with_kvcache(self, input_ids: torch.Tensor) -> torch.FloatTensor:
         # 第一次推理没有保存kvcache ，此时调用forward
         if self._past_key_values is None:
-            outputs = self._model(input_ids)
+            outputs = self._model(input_ids=input_ids, use_cache=True)
             # send msg to get tree info asynchronously
             # 这里其实不太符合开闭原则,但是为了 asynchronously 最好是在这里进行tree info 的获取
             # dist.isend(self.handshake_flag,dst=Config.DRAFTER_RANK)
@@ -158,7 +202,7 @@ class KVCacheModel(nn.Module):
             logits = outputs.logits
 
             if logits.dim() == 2:
-                logits = torch.torch.unsqueeze(logits, 0)
+                logits = torch.unsqueeze(logits, 0)
 
         if self.logits_processor is None:
             new_tokens = torch.argmax(logits, dim=-1)

@@ -37,6 +37,7 @@ class ParallelDecodingModel(DecodingModel):
 
 if __name__ == '__main__':
     parser_args =parse_arguments()
+    print(parser_args)
     model = ParallelDecodingModel(parser_args)
     model.eval()
 

@@ -1,6 +1,6 @@
 * dependency
 ```shell
-pip3 install transformers==4.45.2 tqdm ipdb accelerate numpy shortuuid fschat fastchat
+pip3 install transformers==4.53.1 tqdm ipdb accelerate numpy shortuuid fschat fastchat
 ```
 * specify python env 
 ```shell

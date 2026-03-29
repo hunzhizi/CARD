@@ -14,6 +14,7 @@ from drafter_decoding.kv_cache import initialize_past_key_values
 from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
 import torch.distributed as dist
 
+from .modeling_qwen3_kv import Qwen3ForCausalLM
 from .util import seed_everything, InferenceData
 
 
@@ -51,6 +52,13 @@ class DecodingModel(nn.Module):
                 world_size=self.world_size
             )
             self.eval_mode = parser_args.eval_mode
+            self.is_llama: bool = False
+            self.is_qwen: bool = False
+            print(f"执行到这里{self.parser_args.target_model_dir.lower()}")
+            if 'llama' in self.parser_args.target_model_dir.lower(): # default is llama
+                self.is_llama = True
+            if 'qwen' in self.parser_args.target_model_dir.lower():
+                self.is_qwen = True
             if parser_args.eval_mode == "two_model":
                 self._init_two_model_config()
             elif parser_args.eval_mode == "three_model":
@@ -63,12 +71,6 @@ class DecodingModel(nn.Module):
             self.hidden_size = self.model.lm_head.weight.shape[-1]
             self.vocab_size = self.model.lm_head.weight.shape[0]
             self.tokenizer = AutoTokenizer.from_pretrained(self.parser_args.target_model_dir)
-            self.is_llama: bool = False
-            self.is_qwen: bool = False
-            if 'llama' in self.parser_args.target_model_dir.lower(): # default is llama
-                self.is_llama = True
-            if 'qwen' in self.parser_args.target_model_dir.lower():
-                self.is_qwen = True
             self.model_name = parser_args.model_name
             self.max_tokens = parser_args.max_tokens
             self.temperature = parser_args.temperature
@@ -119,12 +121,20 @@ class DecodingModel(nn.Module):
                                  self.rank)
                 # Draft 模型：严格绑定到当前设备
                 # caution drafter should use KVLlamaForCausalLM as the model
-                self.model = KVLlamaForCausalLM.from_pretrained(
-                    self.parser_args.draft_models_dir[self.local_rank],
-                    device_map={"": self.device},  # 显式指定GPU索引
-                    torch_dtype=torch.bfloat16,
-                    trust_remote_code=True
-                ).eval()
+                if self.is_llama:
+                    self.model = KVLlamaForCausalLM.from_pretrained(
+                        self.parser_args.draft_models_dir[self.local_rank],
+                        device_map={"": self.device},  # 显式指定GPU索引
+                        torch_dtype=torch.bfloat16,
+                        trust_remote_code=True
+                    ).eval()
+                if self.is_qwen:
+                    self.model = Qwen3ForCausalLM.from_pretrained(
+                        self.parser_args.draft_models_dir[self.local_rank],
+                        device_map={"": self.device},  # 显式指定GPU索引
+                        torch_dtype=torch.bfloat16,
+                        trust_remote_code=True
+                    )
             if self.is_target_model:
                 config = AutoConfig.from_pretrained(self.parser_args.target_model_dir)
                 device_map = {"": self.device}

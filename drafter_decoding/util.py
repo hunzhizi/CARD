@@ -31,6 +31,8 @@ def model_map(args):
     "Llama-3.2-3B-Instruct":128256,
     "Llama-3.1-8B-Instruct":128256,
     "Llama-3.1-70B-Instruct":128256,
+    "Qwen3-1.7B":151936,
+    "Qwen3-8B":151936,
 
     }
 
@@ -45,6 +47,8 @@ def model_map(args):
         "Llama-3.1-70B-Instruct": f"{Config.MODEL_DIR}/Llama-3.1-70B-Instruct",
         "Llama-2-7b-chat-hf": f"{Config.MODEL_DIR}/Llama-2-7b-chat-hf",
         "Llama-2-70b-chat-hf": f"{Config.MODEL_DIR}/Llama-2-70b-chat-hf",
+        "Qwen3-1.7B":f"{Config.MODEL_DIR}/Qwen3-1.7B",
+        "Qwen3-8B":f"{Config.MODEL_DIR}/Qwen3-8B",
     }
     # caution: all the models' vocab size should be the same
     args.draft_models_dir = [model_dir_map[model_name] for model_name in args.draft_models]
