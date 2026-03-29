@@ -134,17 +134,10 @@ class KVCacheModel(nn.Module):
         if isinstance(past_key_values, (list, tuple)):
             return self._truncate_legacy_cache(past_key_values, end_pos)
 
-        # Fallback: convert to legacy cache, truncate, then convert back.
-        to_legacy_fn = getattr(past_key_values, "to_legacy_cache", None)
-        from_legacy_fn = getattr(type(past_key_values), "from_legacy_cache", None)
-        if callable(to_legacy_fn) and callable(from_legacy_fn):
-            legacy_cache = to_legacy_fn()
-            truncated_legacy = self._truncate_legacy_cache(legacy_cache, end_pos)
-            return from_legacy_fn(truncated_legacy)
-
         raise TypeError(
             f"Unsupported `past_key_values` type: {type(past_key_values)}. "
-            "Expected Transformers Cache or legacy (k, v) tuples."
+            "Expected a Transformers Cache with native truncate support, "
+            "or legacy (k, v) tuples."
         )
 
     @staticmethod
