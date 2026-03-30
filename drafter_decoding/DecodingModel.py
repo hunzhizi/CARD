@@ -7,7 +7,7 @@ import torch
 from .CacherManager import CacheManager
 from .Config import Config
 from .KVCacheModel import KVCacheModel
-from .Tree import Tree
+from .TreeCache import TreeCache
 from .modeling_llama_kv import LlamaForCausalLM as KVLlamaForCausalLM
 from .modeling_qwen2_kv import Qwen2ForCausalLM as KVQwen2ForCausalLM
 from drafter_decoding.kv_cache import initialize_past_key_values
@@ -424,7 +424,7 @@ class DecodingModel(nn.Module):
         verified_len_posi = init_len - 1
 
         # 设置树所在的设备
-        tree = Tree(verified_len_posi, outputs[0].device, nodes_per_layer=nodes_per_layer, max_depth=max_depth)
+        tree = TreeCache(verified_len_posi, outputs[0].device, nodes_per_layer=nodes_per_layer, max_depth=max_depth)
         # cache_manager = CacheManager(world_size=self.world_size,rank=self.rank,device=tree.device,tree=tree,is_drafter=True)
         # decode 阶段，在 decode 阶段，只要没有被完全拒绝，每一次都要处理一层的树节点。
         # 通过 Tree 类进行管理
@@ -519,7 +519,7 @@ class DecodingModel(nn.Module):
         verified_len_posi = init_len - 1
 
         # 设置树所在的设备
-        tree = Tree(verified_len_posi, outputs[0].device, nodes_per_layer=nodes_per_layer, max_depth=max_depth)
+        tree = TreeCache(verified_len_posi, outputs[0].device, nodes_per_layer=nodes_per_layer, max_depth=max_depth)
         # cache_manager = CacheManager(world_size=self.world_size,rank=self.rank,device=tree.device,tree=tree,is_drafter=True)
         # decode 阶段，在 decode 阶段，只要没有被完全拒绝，每一次都要处理一层的树节点。
         # 通过 Tree 类进行管理
@@ -734,7 +734,7 @@ class DecodingModel(nn.Module):
         verified_len_posi = init_len - 1
 
         # 设置树所在的设备
-        tree = Tree(verified_len_posi, outputs[0].device, nodes_per_layer=nodes_per_layer, max_depth=max_depth)
+        tree = TreeCache(verified_len_posi, outputs[0].device, nodes_per_layer=nodes_per_layer, max_depth=max_depth)
         # cache_manager = CacheManager(world_size=self.world_size,rank=self.rank,device=tree.device,tree=tree,is_drafter=True)
         # decode 阶段，在 decode 阶段，只要没有被完全拒绝，每一次都要处理一层的树节点。
         # 通过 Tree 类进行管理
@@ -799,7 +799,7 @@ class DecodingModel(nn.Module):
         assert input_ids.shape[0] == 1, "Only support batch size 1 for now!"
         self.verified_len = input_ids.shape[1]
         # create tree ,start recv cache
-        tree_buffer = Tree(input_ids.shape[1], self.device, nodes_per_layer, max_depth)
+        tree_buffer = TreeCache(input_ids.shape[1], self.device, nodes_per_layer, max_depth)
 
         cache_manager = CacheManager(self.world_size, self.rank, self.device, tree_buffer, is_target_model=True)
 
@@ -919,7 +919,7 @@ class DecodingModel(nn.Module):
         assert input_ids.shape[0] == 1, "Only support batch size 1 for now!"
         self.verified_len = input_ids.shape[1]
         # create tree ,start recv cache
-        tree_buffer = Tree(input_ids.shape[1], self.device, nodes_per_layer, max_depth)
+        tree_buffer = TreeCache(input_ids.shape[1], self.device, nodes_per_layer, max_depth)
 
         eos_id = self.tokenizer.eos_token_id
 
@@ -1046,9 +1046,9 @@ class DecodingModel(nn.Module):
 
     # 传入正确的 路径，更新树并 进行 kv-cache的回滚
     # 由目标模型传过来的正确的更新序列
-    def _verified_update(self, tree: Tree,
+    def _verified_update(self, tree: TreeCache,
                          correct_ids_index_path: torch.Tensor,
-                         length: int ,
+                         length: int,
                          outputs) -> torch.Tensor:
         # 规定 在 tensor 第一个位置为标志位
         # 标志位 index[0] > 0:index[0]为验证序列长度

@@ -63,7 +63,7 @@ class EvalMTBench(DecodingModel):
             for line in f.readlines():
                 datum = json.loads(line)
                 data.append(datum)
-        self.data = data[:10]
+        self.data = data[:200]
 
     def preprocess(self, input_text):
         pass

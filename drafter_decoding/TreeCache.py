@@ -10,7 +10,7 @@ def color_print(content: str, color_number: int = 4):
     # if self.accelerator.is_main_process:
     print(f"\033[9{color_number}m{content}\033[0m")
 
-class Tree:
+class TreeCache:
     def __init__(self,
                  verified_pos_len: int,
                  device: torch.device,
@@ -53,7 +53,6 @@ class Tree:
         self.target_best_candidate_buffer = torch.empty(self.buffer_capacity, dtype=torch.int, device=device)
         self.target_picked_index_buffer = torch.empty(self.buffer_capacity, dtype=torch.int, device=device)
         self.parent_lookup = torch.zeros(self.nodes_per_layer, dtype=torch.bool, device=device)
-        # self.global_condition = threading.Condition()  # 全局条件变量 用于等待
 
 
     def set_device(self, device: torch.device):
@@ -75,11 +74,7 @@ class Tree:
         # 更新 tail 的 index 并维护 桶的大小
         self.tail = (self.tail + 1) % self.buffer_capacity
         self.size += 1
-        # if self.size >=Config.PREDICTION_NUM:
-            # print("获取global_condition")
-            # with self.global_condition:
-            #     self.global_condition.notify()
-            #     print(f" notify the condition")
+
 
     @torch.no_grad()
     def enqueue(self,

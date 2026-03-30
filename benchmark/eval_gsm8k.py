@@ -177,7 +177,7 @@ class EvalGSM8K(DecodingModel):
                 datum["input_ids"] = self._build_input_ids(datum["input_text"])
                 datum["ground_truth"] = self.extract_answer_from_output(datum["answer"])
                 data.append(datum)
-        self.data = data[10:15]
+        self.data = data[:100]
 
         # random.shuffle(self.data)
         self.data = self.data

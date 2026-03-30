@@ -6,7 +6,7 @@ import torch
 import torch.distributed as dist
 
 from drafter_decoding.Config import Config
-from drafter_decoding.Tree import Tree
+from drafter_decoding.TreeCache import TreeCache
 
 def color_print(content: str, color_number: int = 4):
     """print content with color. Some color numbers are listed: Gray: 0, Red: 1, Green: 2, Yellow: 3, Blue: 4."""
@@ -18,7 +18,7 @@ class CacheManager:
                  world_size: int,
                  rank: int,
                  device,
-                 tree: Tree ,
+                 tree: TreeCache,
                  is_drafter: bool = False,
                  is_calibration: bool = False,
                  is_target_model: bool = False):
