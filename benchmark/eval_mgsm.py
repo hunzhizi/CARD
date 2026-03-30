@@ -47,11 +47,7 @@ class EvalMGSM(DecodingModel):
             for line in f.readlines():
                 datum = json.loads(line)
                 datum["input_text"] = self.preprocess(datum["question"])
-                encode_special_token_flag = not (
-                        "Llama-3.2-1B-Instruct" in self.parser_args.draft_models_dir and "Llama-3.1-8B-Instruct" in self.parser_args.target_model)
-
-                input_ids = self.tokenizer.encode(datum["input_text"], add_special_tokens=encode_special_token_flag)
-                datum["input_ids"] = torch.tensor(input_ids).unsqueeze(0)
+                datum["input_ids"] = self._build_input_ids(datum["input_text"])
                 datum["ground_truth"] = datum["answer"]
                 data.append(datum)
         self.data = data
@@ -59,6 +55,35 @@ class EvalMGSM(DecodingModel):
     def preprocess(self, input_text):
         text = self.prompt + "Question: " + input_text + "\n\n" + "Answer:"
         return text
+
+    def _build_input_ids(self, input_text):
+        if self.is_qwen and hasattr(self.tokenizer, "apply_chat_template"):
+            messages = [{"role": "user", "content": input_text}]
+            try:
+                rendered = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=bool(self.enable_thinking),
+                )
+            except TypeError:
+                rendered = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+            return self.tokenizer(
+                rendered,
+                return_tensors="pt",
+                add_special_tokens=False,
+            ).input_ids
+
+        encode_special_token_flag = not (
+            "Llama-3.2-1B-Instruct" in self.parser_args.draft_models_dir
+            and "Llama-3.1-8B-Instruct" in self.parser_args.target_model
+        )
+        input_ids = self.tokenizer.encode(input_text, add_special_tokens=encode_special_token_flag)
+        return torch.tensor(input_ids).unsqueeze(0)
 
     def postprocess(self, input_text, generation_text):
         text = generation_text

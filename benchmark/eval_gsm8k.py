@@ -174,11 +174,7 @@ class EvalGSM8K(DecodingModel):
             for line in f.readlines():
                 datum = json.loads(line)
                 datum["input_text"] = self.preprocess(datum["question"])
-                encode_special_token_flag = not (
-                            "Llama-3.2-1B-Instruct" in self.parser_args.draft_models_dir and "Llama-3.1-8B-Instruct" in self.parser_args.target_model)
-
-                input_ids = self.tokenizer.encode(datum["input_text"], add_special_tokens=encode_special_token_flag)
-                datum["input_ids"] = torch.tensor(input_ids).unsqueeze(0)
+                datum["input_ids"] = self._build_input_ids(datum["input_text"])
                 datum["ground_truth"] = self.extract_answer_from_output(datum["answer"])
                 data.append(datum)
         self.data = data[10:15]
@@ -190,10 +186,36 @@ class EvalGSM8K(DecodingModel):
         text = self.prompt  + "Q: " + input_text + "\n" + "A:"
         return text
 
-    def postprocess(self, input_text, output_text):
-        bos_token_len = len(self.tokenizer.bos_token) if self.tokenizer.bos_token is not None else 0
-        # generation = output_text[len(input_text)+len(self.tokenizer.bos_token)+1:] # tokenizer will add a '<s> ' at the beginning of the text.
-        generation = output_text[len(input_text) + bos_token_len + 1:] # tokenizer will add a '<s> ' at the beginning of the text.
+    def _build_input_ids(self, input_text):
+        if self.is_qwen and hasattr(self.tokenizer, "apply_chat_template"):
+            messages = [{"role": "user", "content": input_text}]
+            try:
+                rendered = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=bool(self.enable_thinking),
+                )
+            except TypeError:
+                rendered = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+            return self.tokenizer(
+                rendered,
+                return_tensors="pt",
+                add_special_tokens=False,
+            ).input_ids
+
+        encode_special_token_flag = not (
+            "Llama-3.2-1B-Instruct" in self.parser_args.draft_models_dir
+            and "Llama-3.1-8B-Instruct" in self.parser_args.target_model
+        )
+        input_ids = self.tokenizer.encode(input_text, add_special_tokens=encode_special_token_flag)
+        return torch.tensor(input_ids).unsqueeze(0)
+
+    def postprocess(self, generation):
         generation = generation.lower()
         generation = generation.split(self.ANSWER_TRIGGER.lower())
         answer_flag = True if len(generation) > 1 else False
@@ -252,7 +274,12 @@ class EvalGSM8K(DecodingModel):
                 torch.cuda.synchronize()
                 dist.barrier()
                 if self.is_target_model:
-                    answer = self.postprocess(datum["input_text"], self.tokenizer.decode(generate_ids[0, :]))
+                    generation = self.tokenizer.decode(
+                        generate_ids[0, input_ids.shape[1]:],
+                        skip_special_tokens=False,
+                        clean_up_tokenization_spaces=False,
+                    )
+                    answer = self.postprocess(generation)
                     # print(self.tokenizer.decode(generate_ids[0, :]))
                     if answer == datum["ground_truth"]:
                         acc += 1
