@@ -44,8 +44,10 @@ class EvalMTBench(DecodingModel):
         target_model_dir_lower = self.parser_args.target_model_dir.lower()
         if "qwen3" in target_model_dir_lower:
             self.model_id = "qwen3"
-        elif "Llama-2" in self.parser_args.target_model_dir:
+        elif "llama-2" in target_model_dir_lower:
             self.model_id = "llama-2-chat"
+        elif "llama-3" in target_model_dir_lower:
+            self.model_id = "llama-3"
         # elif "vicuna" in self.parser_args.draft_model and "vicuna" in self.parser_args.target_model:
         #     self.model_id = "vicuna"
         # elif "Llama-3.1" in self.parser_args.draft_model and "Llama-3.1" in self.parser_args.target_model:
@@ -124,12 +126,16 @@ class EvalMTBench(DecodingModel):
 
                 messages = None
                 conv = None
-                if self.model_id == "llama-3.1":
+                use_tokenizer_chat_template = (
+                    self.model_id in ("llama-3", "llama-2-chat", "qwen3")
+                    and hasattr(self.tokenizer, "apply_chat_template")
+                )
+                if use_tokenizer_chat_template and self.model_id in ("llama-3", "llama-2-chat"):
                     messages = [
                         {"role": "system",
                          "content": "You are a helpful, respectful and honest assistant. Always answer as helpfully as possible, while being safe.  Your answers should not include any harmful, unethical, racist, sexist, toxic, dangerous, or illegal content. Please ensure that your responses are socially unbiased and positive in nature.\n\nIf a question does not make any sense, or is not factually coherent, explain why instead of answering something not correct. If you don't know the answer to a question, please don't share false information."},
                     ]
-                elif self.model_id == "qwen3":
+                elif use_tokenizer_chat_template and self.model_id == "qwen3":
                     messages = []
                 else:
                     conv = get_conversation_template(self.model_id)
@@ -143,7 +149,7 @@ class EvalMTBench(DecodingModel):
                 for turn_idx in range(len(question["turns"])):
                     qs = question["turns"][turn_idx]
 
-                    if self.model_id in ("llama-3.1", "qwen3"):
+                    if use_tokenizer_chat_template:
                         input_ids = self._build_chat_input_ids(messages, qs)
                     else:
                         conv.append_message(conv.roles[0], qs)
@@ -180,7 +186,7 @@ class EvalMTBench(DecodingModel):
                         dist.broadcast_object_list(synced_text, src=Config.TARGET_MODEL_RANK)
                         output_text = synced_text[0]
 
-                    if self.model_id in ("llama-3.1", "qwen3"):
+                    if use_tokenizer_chat_template:
                         messages.append({
                             "role": "assistant",
                             "content": output_text

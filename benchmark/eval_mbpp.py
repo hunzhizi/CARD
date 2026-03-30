@@ -43,16 +43,23 @@ class MBPPEvaluator(DecodingModel):
         return text
 
     def _build_input_ids(self, input_text):
-        if self.is_qwen and hasattr(self.tokenizer, "apply_chat_template"):
+        if (self.is_qwen or self.is_llama) and hasattr(self.tokenizer, "apply_chat_template"):
             messages = [{"role": "user", "content": input_text}]
-            try:
-                rendered = self.tokenizer.apply_chat_template(
-                    messages,
-                    tokenize=False,
-                    add_generation_prompt=True,
-                    enable_thinking=bool(self.enable_thinking),
-                )
-            except TypeError:
+            if self.is_qwen:
+                try:
+                    rendered = self.tokenizer.apply_chat_template(
+                        messages,
+                        tokenize=False,
+                        add_generation_prompt=True,
+                        enable_thinking=bool(self.enable_thinking),
+                    )
+                except TypeError:
+                    rendered = self.tokenizer.apply_chat_template(
+                        messages,
+                        tokenize=False,
+                        add_generation_prompt=True,
+                    )
+            else:
                 rendered = self.tokenizer.apply_chat_template(
                     messages,
                     tokenize=False,
@@ -64,11 +71,7 @@ class MBPPEvaluator(DecodingModel):
                 add_special_tokens=False,
             ).input_ids
 
-        encode_special_token_flag = not (
-            "Llama-3.2-1B-Instruct" in self.parser_args.draft_models_dir
-            and "Llama-3.1-8B-Instruct" in self.parser_args.target_model
-        )
-        input_ids = self.tokenizer.encode(input_text, add_special_tokens=encode_special_token_flag)
+        input_ids = self.tokenizer.encode(input_text, add_special_tokens=True)
         return torch.tensor(input_ids).unsqueeze(0)
 
     def postprocess(self, input_text, generation):
