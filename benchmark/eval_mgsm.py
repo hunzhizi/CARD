@@ -56,6 +56,12 @@ class EvalMGSM(DecodingModel):
         text = self.prompt + "Question: " + input_text + "\n\n" + "Answer:"
         return text
 
+    def _compact_inference_metrics(self, inference_view):
+        if not inference_view:
+            return {}
+        fields = ("mean_acc_len", "forward_time", "reject_len_list", "acc_len_list")
+        return {field: inference_view.get(field) for field in fields if field in inference_view}
+
     def _build_input_ids(self, input_text):
         if (self.is_qwen or self.is_llama) and hasattr(self.tokenizer, "apply_chat_template"):
             messages = [{"role": "user", "content": input_text}]
@@ -129,13 +135,18 @@ class EvalMGSM(DecodingModel):
             for idx, datum in tqdm.tqdm(enumerate(self.data), total=len(self.data),
                                         disable=not self.is_target_model, ncols=50):
                 input_ids = datum["input_ids"].to(self.device)
+                inference_view = None
                 torch.cuda.synchronize()
                 if self.parser_args.eval_mode == "two_model":
                     if self.is_target_model:
                         start_time = time.time()
-                        generate_ids = self.decoding_with_cache_sycn(input_ids, self.nodes_per_layer,
-                                                                     self.max_depth)
+                        generate_ids = self.decoding_with_cache_sycn(
+                            input_ids,
+                            self.nodes_per_layer,
+                            self.max_depth,
+                        )
                         end_time = time.time()
+                        inference_view = self.inference_data.get_inference_data(is_store=False, is_reset=True)
                     if self.is_drafter:
                         self.draft(input_ids, self.nodes_per_layer, self.max_depth)
                 elif self.parser_args.eval_mode == "single_model":
@@ -150,11 +161,15 @@ class EvalMGSM(DecodingModel):
                         skip_special_tokens=False,
                         clean_up_tokenization_spaces=False,
                     )
-                    out_f.write(json.dumps(
-                        {"question_id": idx, "category": datum["category"], "time": end_time - start_time,
-                         "num_new_tokens": generate_ids.shape[1] - input_ids.shape[1],
-                         "answer": self.postprocess(datum["input_text"], generation_text)},
-                        ensure_ascii=False) + "\n")
+                    record = {
+                        "question_id": idx,
+                        "category": datum["category"],
+                        "time": end_time - start_time,
+                        "num_new_tokens": generate_ids.shape[1] - input_ids.shape[1],
+                        "answer": self.postprocess(datum["input_text"], generation_text),
+                    }
+                    record.update(self._compact_inference_metrics(inference_view))
+                    out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
                 out_f.flush()
 
         out_f.close()

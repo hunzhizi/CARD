@@ -210,7 +210,7 @@ class InferenceData:
             "communication_time": communication_time,
             "forward_time": self.forward_times,
             "reject_len_list": self.reject_times,
-            "acc_len_list": self.acc_len_list,
+            "acc_len_list": self.acc_len_list.copy(),
         }
         if is_store:
             print(data_view)

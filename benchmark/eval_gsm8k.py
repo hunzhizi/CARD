@@ -186,6 +186,12 @@ class EvalGSM8K(DecodingModel):
         text = self.prompt  + "Q: " + input_text + "\n" + "A:"
         return text
 
+    def _compact_inference_metrics(self, inference_view):
+        if not inference_view:
+            return {}
+        fields = ("mean_acc_len", "forward_time", "reject_len_list", "acc_len_list")
+        return {field: inference_view.get(field) for field in fields if field in inference_view}
+
     def _build_input_ids(self, input_text):
         if (self.is_qwen or self.is_llama) and hasattr(self.tokenizer, "apply_chat_template"):
             messages = [{"role": "user", "content": input_text}]
@@ -262,12 +268,18 @@ class EvalGSM8K(DecodingModel):
             acc = 0
             for idx, datum in tqdm.tqdm(enumerate(self.data), total=len(self.data), disable=not self.is_target_model, ncols=50):
                 input_ids = datum["input_ids"].to(self.device)
+                inference_view = None
                 torch.cuda.synchronize()
                 if self.parser_args.eval_mode == "two_model":
                     if self.is_target_model:
                         start_time = time.time()
-                        generate_ids = self.decoding_with_cache_sycn(input_ids, self.nodes_per_layer, self.max_depth)
+                        generate_ids = self.decoding_with_cache_sycn(
+                            input_ids,
+                            self.nodes_per_layer,
+                            self.max_depth,
+                        )
                         end_time = time.time()
+                        inference_view = self.inference_data.get_inference_data(is_store=False, is_reset=True)
                     if self.is_drafter:
                         self.draft(input_ids, self.nodes_per_layer, self.max_depth)
                 elif self.parser_args.eval_mode == "single_model":
@@ -286,7 +298,15 @@ class EvalGSM8K(DecodingModel):
                     # print(self.tokenizer.decode(generate_ids[0, :]))
                     if answer == datum["ground_truth"]:
                         acc += 1
-                    out_f.write(json.dumps({"question": datum["question"], "time": end_time-start_time, "new_tokens": generate_ids.shape[1] - input_ids.shape[1], "ground_truth": datum["ground_truth"], "answer": answer}, ensure_ascii=False) + "\n")
+                    record = {
+                        "question": datum["question"],
+                        "time": end_time - start_time,
+                        "new_tokens": generate_ids.shape[1] - input_ids.shape[1],
+                        "ground_truth": datum["ground_truth"],
+                        "answer": answer,
+                    }
+                    record.update(self._compact_inference_metrics(inference_view))
+                    out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
                 out_f.flush()
             self.color_print(f"Accuracy: {acc / len(self.data):.4f} in the {_+1}-th iterations.", 2)
         

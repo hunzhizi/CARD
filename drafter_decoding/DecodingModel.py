@@ -1,5 +1,5 @@
 import time
-from typing import Tuple
+from typing import Dict, Optional, Tuple
 
 import torch.nn as nn
 import torch
@@ -236,6 +236,12 @@ class DecodingModel(nn.Module):
         """print content with color. Some color numbers are listed: Gray: 0, Red: 1, Green: 2, Yellow: 3, Blue: 4."""
         # if self.accelerator.is_main_process:
         print(f"\033[9{color_number}m{content}\033[0m")
+
+    def _compact_inference_metrics(self, inference_view: Optional[Dict]) -> Dict:
+        if not inference_view:
+            return {}
+        fields = ("mean_acc_len", "forward_time", "reject_len_list", "acc_len_list")
+        return {field: inference_view.get(field) for field in fields if field in inference_view}
 
     def process_tree_mask(self, tree_attention_mask, init_len):
         # todo 考虑封装到 Tree 中
@@ -983,8 +989,7 @@ class DecodingModel(nn.Module):
         color_print(
             f"tokens/s is {(output_token_ids.shape[1] - init_len) / (time.perf_counter() - start)}\n exe time is {time.perf_counter() - start}\n new output_len is {output_token_ids.shape[1] - init_len}",
             5)
-        self.inference_data.get_inference_data(is_store=True,
-                                               file_path='/home/TreeDecoding/benchmark/exp/test/test.jsonl')
+
         print(f"outputs are {self.tokenizer.decode(output_token_ids[0])}")
         return output_token_ids
 

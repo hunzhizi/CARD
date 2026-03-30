@@ -110,6 +110,12 @@ class EvalMTBench(DecodingModel):
                 output_text = output_text.replace(special_token, "")
         return output_text.strip()
 
+    def _compact_inference_metrics(self, inference_view):
+        if not inference_view:
+            return {}
+        fields = ("mean_acc_len", "forward_time", "reject_len_list", "acc_len_list")
+        return {field: inference_view.get(field) for field in fields if field in inference_view}
+
     @torch.no_grad()
     def eval(self):
         out_path = os.path.join(self.parser_args.exp_name, f"{self.parser_args.eval_mode}_mt_bench.jsonl")
@@ -146,6 +152,7 @@ class EvalMTBench(DecodingModel):
                 turns = []
                 wall_time = []
                 num_token = []
+                inference_metrics = []
                 for turn_idx in range(len(question["turns"])):
                     qs = question["turns"][turn_idx]
 
@@ -157,12 +164,17 @@ class EvalMTBench(DecodingModel):
                         prompt = conv.get_prompt() + " "
                         input_ids = torch.tensor(self.tokenizer.encode(prompt)).unsqueeze(0).to(self.device)
                     torch.cuda.synchronize()
+                    inference_view = None
                     if self.parser_args.eval_mode == "two_model":
                         if self.is_target_model:
                             start_time = time.time()
-                            output_ids = self.decoding_with_cache_sycn(input_ids, self.nodes_per_layer,
-                                                                       self.max_depth)
+                            output_ids = self.decoding_with_cache_sycn(
+                                input_ids,
+                                self.nodes_per_layer,
+                                self.max_depth,
+                            )
                             end_time = time.time()
+                            inference_view = self.inference_data.get_inference_data(is_store=False, is_reset=True)
                         if self.is_drafter:
                             self.draft(input_ids, self.nodes_per_layer, self.max_depth)
                     elif self.parser_args.eval_mode == "single_model":
@@ -198,7 +210,14 @@ class EvalMTBench(DecodingModel):
                         turns.append(output_text)
                         wall_time.append(end_time - start_time)
                         num_token.append(output_ids.shape[1] - input_ids.shape[1])
-                choices.append({"index": i, "wall_time": wall_time, "num_token": num_token, "turns": turns})
+                        inference_metrics.append(self._compact_inference_metrics(inference_view))
+                choices.append({
+                    "index": i,
+                    "wall_time": wall_time,
+                    "num_token": num_token,
+                    "turns": turns,
+                    "inference_metrics": inference_metrics,
+                })
 
             ans_json = {
                 "question_id": question["question_id"],
