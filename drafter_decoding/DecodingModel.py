@@ -1,3 +1,6 @@
+import csv
+import json
+import os
 import time
 from typing import Dict, Optional, Tuple
 
@@ -197,6 +200,180 @@ class DecodingModel(nn.Module):
 
     def get_tokenizer(self):
         return self.tokenizer
+
+    def run_two_model_decode(self,
+                             input_ids: torch.Tensor,
+                             nodes_per_layer: int,
+                             max_depth: int):
+        use_profile_chain = bool(getattr(self.parser_args, "profile_system_overhead", False))
+        if use_profile_chain:
+            if self.is_target_model:
+                return self.decoding_with_cache_sycn_profile_overhead(input_ids, nodes_per_layer, max_depth)
+            if self.is_drafter:
+                self.draft_profile_overhead(input_ids, nodes_per_layer, max_depth)
+                return None
+            return None
+
+        if self.is_target_model:
+            return self.decoding_with_cache_sycn(input_ids, nodes_per_layer, max_depth)
+        if self.is_drafter:
+            self.draft(input_ids, nodes_per_layer, max_depth)
+            return None
+        return None
+
+    @staticmethod
+    def _new_overhead_stats(role: str,
+                            rank: int,
+                            communication_ratio: int,
+                            nodes_per_layer: int,
+                            max_depth: int) -> Dict[str, float]:
+        return {
+            "role": role,
+            "rank": float(rank),
+            "communication_ratio": float(communication_ratio),
+            "nodes_per_layer": float(nodes_per_layer),
+            "max_depth": float(max_depth),
+            "cycles": 0.0,
+            "model_time": 0.0,
+            "tree_time": 0.0,
+            "comm_time": 0.0,
+            "wait_time": 0.0,
+            "misc_time": 0.0,
+            "other_time": 0.0,
+            "wall_time": 0.0,
+            "timestamp": time.time(),
+        }
+
+    @staticmethod
+    def _safe_pct(value: float, total: float) -> float:
+        if total <= 0:
+            return 0.0
+        return value * 100.0 / total
+
+    def _profile_clock_start(self) -> float:
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        return time.perf_counter()
+
+    def _profile_clock_end(self, start_time: float) -> float:
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        return time.perf_counter() - start_time
+
+    @staticmethod
+    def _profile_sync_target(peer_rank: int,
+                             ready_buf: torch.Tensor,
+                             ack_buf: torch.Tensor,
+                             step_id: int) -> float:
+        ready_buf[0] = step_id
+        if ready_buf.is_cuda:
+            torch.cuda.synchronize(ready_buf.device)
+        wait_start = time.perf_counter()
+        dist.send(ready_buf, dst=peer_rank)
+        dist.recv(ack_buf, src=peer_rank)
+        if ready_buf.is_cuda:
+            torch.cuda.synchronize(ready_buf.device)
+        return time.perf_counter() - wait_start
+
+    @staticmethod
+    def _profile_sync_drafter(peer_rank: int,
+                              ready_buf: torch.Tensor,
+                              ack_buf: torch.Tensor) -> float:
+        if ready_buf.is_cuda:
+            torch.cuda.synchronize(ready_buf.device)
+        wait_start = time.perf_counter()
+        dist.recv(ready_buf, src=peer_rank)
+        ack_buf[0] = ready_buf[0]
+        dist.send(ack_buf, dst=peer_rank)
+        if ready_buf.is_cuda:
+            torch.cuda.synchronize(ready_buf.device)
+        return time.perf_counter() - wait_start
+
+    def _flush_overhead_stats(self, stats: Dict[str, float]) -> None:
+        wall_time = stats["wall_time"]
+        for key in ("model_time", "tree_time", "comm_time", "wait_time", "misc_time", "other_time"):
+            stats[f"{key}_pct"] = self._safe_pct(stats[key], wall_time)
+        stats["idle_proxy_time"] = stats["wait_time"] + stats["misc_time"] + stats["other_time"]
+        stats["idle_proxy_time_pct"] = self._safe_pct(stats["idle_proxy_time"], wall_time)
+
+        out_dir = getattr(self.parser_args, "exp_name", os.getcwd())
+        os.makedirs(out_dir, exist_ok=True)
+        role = str(stats["role"])
+        rank = int(stats["rank"])
+        json_path = os.path.join(out_dir, f"system_overhead_{role}_rank{rank}.jsonl")
+        csv_path = os.path.join(out_dir, f"system_overhead_{role}_rank{rank}.csv")
+
+        with open(json_path, "a", encoding="utf-8") as jf:
+            jf.write(json.dumps(stats, ensure_ascii=False) + "\n")
+
+        fieldnames = [
+            "timestamp",
+            "role",
+            "rank",
+            "communication_ratio",
+            "nodes_per_layer",
+            "max_depth",
+            "cycles",
+            "wall_time",
+            "model_time",
+            "tree_time",
+            "comm_time",
+            "wait_time",
+            "misc_time",
+            "other_time",
+            "idle_proxy_time",
+            "model_time_pct",
+            "tree_time_pct",
+            "comm_time_pct",
+            "wait_time_pct",
+            "misc_time_pct",
+            "other_time_pct",
+            "idle_proxy_time_pct",
+        ]
+        write_header = (not os.path.exists(csv_path)) or os.path.getsize(csv_path) == 0
+        with open(csv_path, "a", newline="", encoding="utf-8") as cf:
+            writer = csv.DictWriter(cf, fieldnames=fieldnames)
+            if write_header:
+                writer.writeheader()
+            writer.writerow({
+                "timestamp": stats["timestamp"],
+                "role": stats["role"],
+                "rank": int(stats["rank"]),
+                "communication_ratio": int(stats["communication_ratio"]),
+                "nodes_per_layer": int(stats["nodes_per_layer"]),
+                "max_depth": int(stats["max_depth"]),
+                "cycles": int(stats["cycles"]),
+                "wall_time": stats["wall_time"],
+                "model_time": stats["model_time"],
+                "tree_time": stats["tree_time"],
+                "comm_time": stats["comm_time"],
+                "wait_time": stats["wait_time"],
+                "misc_time": stats["misc_time"],
+                "other_time": stats["other_time"],
+                "idle_proxy_time": stats["idle_proxy_time"],
+                "model_time_pct": stats["model_time_pct"],
+                "tree_time_pct": stats["tree_time_pct"],
+                "comm_time_pct": stats["comm_time_pct"],
+                "wait_time_pct": stats["wait_time_pct"],
+                "misc_time_pct": stats["misc_time_pct"],
+                "other_time_pct": stats["other_time_pct"],
+                "idle_proxy_time_pct": stats["idle_proxy_time_pct"],
+            })
+
+        self.color_print(
+            (
+                f"[PROFILE][{role}] wall={stats['wall_time']:.6f}s | "
+                f"model={stats['model_time']:.6f}s({stats['model_time_pct']:.2f}%) | "
+                f"tree={stats['tree_time']:.6f}s({stats['tree_time_pct']:.2f}%) | "
+                f"comm={stats['comm_time']:.6f}s({stats['comm_time_pct']:.2f}%) | "
+                f"wait={stats['wait_time']:.6f}s({stats['wait_time_pct']:.2f}%) | "
+                f"misc={stats['misc_time']:.6f}s({stats['misc_time_pct']:.2f}%) | "
+                f"other={stats['other_time']:.6f}s({stats['other_time_pct']:.2f}%) | "
+                f"idle~={stats['idle_proxy_time']:.6f}s({stats['idle_proxy_time_pct']:.2f}%) | "
+                f"cycles={int(stats['cycles'])}"
+            ),
+            3,
+        )
 
     @classmethod
     def from_pretrained(
@@ -992,6 +1169,351 @@ class DecodingModel(nn.Module):
 
         print(f"outputs are {self.tokenizer.decode(output_token_ids[0])}")
         return output_token_ids
+
+    @torch.no_grad()
+    def draft_profile_overhead(self,
+                               input_ids: torch.Tensor,
+                               nodes_per_layer: int = 20,
+                               max_depth: int = 50) -> None:
+        assert input_ids.shape[0] == 1, "Only support batch size 1 for now!"
+        input_ids = input_ids.clone()
+        stats = self._new_overhead_stats(
+            role="drafter",
+            rank=self.rank,
+            communication_ratio=self.communication_ratio,
+            nodes_per_layer=nodes_per_layer,
+            max_depth=max_depth,
+        )
+        profile_start = time.perf_counter()
+
+        if hasattr(self, "past_key_values"):
+            past_key_values = self.past_key_values
+            past_key_values_data = self.past_key_values_data_list
+            current_length_data = self.current_length_data
+            current_length_data.zero_()
+        else:
+            (
+                past_key_values,
+                past_key_values_data,
+                current_length_data,
+            ) = initialize_past_key_values(self.model)
+            self.past_key_values = past_key_values
+            self.past_key_values_data_list = past_key_values_data
+            self.current_length_data = current_length_data
+
+        tree_attention_mask = None
+        recv_buffer = torch.zeros(max_depth + 2, device=self.device, dtype=torch.int)
+        ready_recv = torch.zeros(1, device=self.device, dtype=torch.int)
+        ready_ack = torch.zeros(1, device=self.device, dtype=torch.int)
+
+        t0 = self._profile_clock_start()
+        if self.is_llama:
+            outputs = self.model(
+                input_ids=input_ids,
+                attention_mask=None,
+                tree_attention_mask=tree_attention_mask,
+                past_key_values=past_key_values,
+                position_ids=None,
+            )
+        elif self.is_qwen:
+            outputs = self.model(
+                input_ids=input_ids,
+                past_key_values=past_key_values,
+                use_cache=True,
+            )
+        else:
+            raise RuntimeError("Unsupported model type for profiling.")
+        stats["model_time"] += self._profile_clock_end(t0)
+
+        init_len = input_ids.shape[1]
+        self.verified_len = init_len
+        verified_len_posi = init_len - 1
+
+        t0 = self._profile_clock_start()
+        tree = TreeCache(verified_len_posi, outputs[0].device, nodes_per_layer=nodes_per_layer, max_depth=max_depth)
+        input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(outputs[0])
+        tree_attention_mask = self.process_tree_mask(tree_attention_mask, init_len)
+        stats["tree_time"] += self._profile_clock_end(t0)
+
+        max_tokens = self.max_tokens + init_len
+        while self.verified_len < max_tokens:
+            t0 = self._profile_clock_start()
+            if self.is_llama:
+                outputs = self.model(
+                    input_ids=input_ids,
+                    attention_mask=None,
+                    tree_attention_mask=tree_attention_mask,
+                    past_key_values=past_key_values,
+                    position_ids=position_ids,
+                )
+            elif self.is_qwen:
+                outputs = self.model(
+                    input_ids=input_ids,
+                    attention_mask=tree_attention_mask,
+                    past_key_values=past_key_values,
+                    position_ids=position_ids.unsqueeze(0),
+                    cache_position=position_ids,
+                    use_cache=True,
+                )
+            stats["model_time"] += self._profile_clock_end(t0)
+            self.drafter_forward_time += 1
+
+            if self.drafter_forward_time % self.communication_ratio == 0:
+                stats["cycles"] += 1
+                stats["wait_time"] += self._profile_sync_drafter(
+                    Config.TARGET_MODEL_RANK,
+                    ready_recv,
+                    ready_ack,
+                )
+
+                t0 = self._profile_clock_start()
+                send_msg = tree.get_send_msg_for_drafter()
+                stats["tree_time"] += self._profile_clock_end(t0)
+
+                t0 = self._profile_clock_start()
+                dist.send(send_msg, Config.TARGET_MODEL_RANK)
+                stats["comm_time"] += self._profile_clock_end(t0)
+
+                t0 = self._profile_clock_start()
+                dist.recv(recv_buffer, src=Config.TARGET_MODEL_RANK)
+                stats["wait_time"] += self._profile_clock_end(t0)
+
+                length = int(recv_buffer[0].item())
+                if length == -1:
+                    break
+                outputs = self._verified_update_profile_overhead(
+                    tree=tree,
+                    correct_ids_index_path=recv_buffer,
+                    length=length,
+                    outputs=outputs,
+                    stats=stats,
+                )
+
+            t0 = self._profile_clock_start()
+            input_ids, position_ids, tree_attention_mask, parents = tree.enqueue(outputs[0])
+            tree_attention_mask = self.process_tree_mask(tree_attention_mask, self.verified_len)
+            stats["tree_time"] += self._profile_clock_end(t0)
+
+        stats["wall_time"] = time.perf_counter() - profile_start
+        tracked = (
+            stats["model_time"]
+            + stats["tree_time"]
+            + stats["comm_time"]
+            + stats["wait_time"]
+            + stats["misc_time"]
+        )
+        stats["other_time"] = max(0.0, stats["wall_time"] - tracked)
+        self._flush_overhead_stats(stats)
+
+    @torch.no_grad()
+    def decoding_with_cache_sycn_profile_overhead(self,
+                                                  input_ids: torch.Tensor,
+                                                  nodes_per_layer: int = 20,
+                                                  max_depth: int = 50):
+        assert input_ids.shape[0] == 1, "Only support batch size 1 for now!"
+        stats = self._new_overhead_stats(
+            role="target",
+            rank=self.rank,
+            communication_ratio=self.communication_ratio,
+            nodes_per_layer=nodes_per_layer,
+            max_depth=max_depth,
+        )
+        profile_start = time.perf_counter()
+        self.verified_len = input_ids.shape[1]
+
+        t0 = self._profile_clock_start()
+        tree_buffer = TreeCache(input_ids.shape[1], self.device, nodes_per_layer, max_depth)
+        stats["tree_time"] += self._profile_clock_end(t0)
+
+        eos_id = self.tokenizer.eos_token_id
+        init_len = input_ids.shape[1]
+        model = KVCacheModel(
+            self.model,
+            init_input_len=init_len,
+            temperature=self.temperature,
+            top_k=self.top_k,
+            top_p=self.top_p,
+        )
+        output_token_ids = input_ids.clone()
+        send_verified_index_buffer = torch.zeros(tree_buffer.buffer_capacity + 2, device=self.device, dtype=torch.int)
+        ready_send = torch.zeros(1, device=self.device, dtype=torch.int)
+        ready_ack = torch.zeros(1, device=self.device, dtype=torch.int)
+
+        start = time.perf_counter()
+        max_length = self.max_tokens + init_len
+        best_candidates = input_ids.clone()
+        picked_index = torch.empty(0, device=self.device, dtype=torch.int)
+        root_index = -1
+
+        while output_token_ids.shape[1] < max_length:
+            t0 = self._profile_clock_start()
+            token_ids = model.generate(best_candidates)
+            stats["model_time"] += self._profile_clock_end(t0)
+
+            stats["cycles"] += 1
+            stats["wait_time"] += self._profile_sync_target(
+                Config.DRAFTER_RANK,
+                ready_send,
+                ready_ack,
+                int(stats["cycles"]),
+            )
+
+            t0 = self._profile_clock_start()
+            dist.recv(self.combination_buffer, src=Config.DRAFTER_RANK)
+            stats["wait_time"] += self._profile_clock_end(t0)
+
+            t0 = self._profile_clock_start()
+            tree_buffer.update_cache_for_target_model(self.combination_buffer)
+            stats["tree_time"] += self._profile_clock_end(t0)
+
+            t0 = self._profile_clock_start()
+            output_token_ids = torch.cat([output_token_ids, token_ids.unsqueeze(0)], dim=-1)
+            correct_ids_index_path: torch.Tensor = picked_index[:token_ids.shape[0] - 1]
+            new_sample_token = token_ids[-1].unsqueeze(0)
+            stats["misc_time"] += self._profile_clock_end(t0)
+
+            t0 = self._profile_clock_start()
+            hit_cache = tree_buffer.verified_update_for_target_model(
+                correct_ids_index_path,
+                new_sample_token,
+                root_index=root_index,
+            )
+            stats["tree_time"] += self._profile_clock_end(t0)
+
+            if hit_cache is not False:
+                t0 = self._profile_clock_start()
+                seq_len = token_ids.new_tensor([token_ids.shape[0]], dtype=torch.int)
+                pad = token_ids.new_tensor([-1], dtype=torch.int)
+                send_msg = torch.cat([seq_len, pad, correct_ids_index_path, hit_cache], dim=-1).to(torch.int)
+                self.inference_data.add_acc(token_ids.shape[0] - 1)
+                stats["misc_time"] += self._profile_clock_end(t0)
+            else:
+                t0 = self._profile_clock_start()
+                seq_len = token_ids.new_tensor([correct_ids_index_path.shape[0]], dtype=torch.int)
+                send_msg = torch.cat([seq_len, new_sample_token, correct_ids_index_path], dim=-1).to(torch.int)
+                self.inference_data.add_acc(correct_ids_index_path.shape[0])
+                self.inference_data.add_reject()
+                stats["misc_time"] += self._profile_clock_end(t0)
+
+            t0 = self._profile_clock_start()
+            if eos_id is not None and torch.any(token_ids == eos_id).any().item():
+                send_verified_index_buffer[0] = -1
+                stats["misc_time"] += self._profile_clock_end(t0)
+                t0 = self._profile_clock_start()
+                dist.send(send_verified_index_buffer, dst=Config.DRAFTER_RANK)
+                stats["comm_time"] += self._profile_clock_end(t0)
+                break
+            stats["misc_time"] += self._profile_clock_end(t0)
+
+            t0 = self._profile_clock_start()
+            send_verified_index_buffer[0:send_msg.shape[0]].copy_(send_msg)
+            stats["misc_time"] += self._profile_clock_end(t0)
+            t0 = self._profile_clock_start()
+            dist.send(send_verified_index_buffer, dst=Config.DRAFTER_RANK)
+            stats["comm_time"] += self._profile_clock_end(t0)
+
+            t0 = self._profile_clock_start()
+            model.rollback(output_token_ids.shape[1] - 1)
+            stats["model_time"] += self._profile_clock_end(t0)
+
+            t0 = self._profile_clock_start()
+            best_candidates, picked_index, root_index = tree_buffer.get_candidates_for_target_model()
+            best_candidates = best_candidates.unsqueeze(0)
+            best_candidates = torch.cat([new_sample_token.unsqueeze(0), best_candidates], dim=-1)
+            stats["tree_time"] += self._profile_clock_end(t0)
+
+        color_print(
+            f"tokens/s is {(output_token_ids.shape[1] - init_len) / (time.perf_counter() - start)}\n exe time is {time.perf_counter() - start}\n new output_len is {output_token_ids.shape[1] - init_len}",
+            5)
+
+        stats["wall_time"] = time.perf_counter() - profile_start
+        tracked = (
+            stats["model_time"]
+            + stats["tree_time"]
+            + stats["comm_time"]
+            + stats["wait_time"]
+            + stats["misc_time"]
+        )
+        stats["other_time"] = max(0.0, stats["wall_time"] - tracked)
+        self._flush_overhead_stats(stats)
+
+        print(f"outputs are {self.tokenizer.decode(output_token_ids[0])}")
+        return output_token_ids
+
+    def _verified_update_profile_overhead(self,
+                                          tree: TreeCache,
+                                          correct_ids_index_path: torch.Tensor,
+                                          length: int,
+                                          outputs,
+                                          stats: Dict[str, float]):
+        flag = int(correct_ids_index_path[1].item())
+        correct_ids_index_path = correct_ids_index_path[2:length + 2]
+
+        if flag != -1:
+            t0 = self._profile_clock_start()
+            self._rollback_kv_cache(correct_ids_index_path, tree.nodes_per_layer, is_reject=True)
+            stats["tree_time"] += self._profile_clock_end(t0)
+            input_id = torch.tensor(flag, dtype=torch.int, device=self.device).unsqueeze(0).unsqueeze(0)
+
+            t0 = self._profile_clock_start()
+            if self.is_qwen:
+                token_pos = torch.tensor([self.verified_len], dtype=torch.long, device=self.device)
+                outputs = self.model(
+                    input_ids=input_id,
+                    past_key_values=self.past_key_values,
+                    position_ids=token_pos.unsqueeze(0),
+                    cache_position=token_pos,
+                    use_cache=True,
+                )
+            else:
+                outputs = self.model(
+                    input_ids=input_id,
+                    past_key_values=self.past_key_values,
+                )
+            stats["model_time"] += self._profile_clock_end(t0)
+            self.drafter_forward_time += 1
+
+            t0 = self._profile_clock_start()
+            tree.verified_update(correct_ids_index_path, is_reject=True)
+            stats["tree_time"] += self._profile_clock_end(t0)
+            self.verified_len += 1
+            return outputs
+
+        t0 = self._profile_clock_start()
+        self._rollback_kv_cache(correct_ids_index_path, tree.nodes_per_layer)
+        is_having_zero_weight = tree.verified_update(correct_ids_index_path)
+        stats["tree_time"] += self._profile_clock_end(t0)
+
+        if is_having_zero_weight is not None:
+            self.drafter_forward_time += 1
+            parent_id = is_having_zero_weight
+
+            t0 = self._profile_clock_start()
+            length = self.verified_len + tree.nodes_per_layer * tree.size
+            self._kv_cache_truncate(length)
+            input_ids, position_ids, tree_attention_mask, parents = tree.enqueue_using_level2cache(parent_id)
+            tree_attention_mask = self.process_tree_mask(tree_attention_mask, self.verified_len)
+            stats["tree_time"] += self._profile_clock_end(t0)
+
+            t0 = self._profile_clock_start()
+            if self.is_llama:
+                outputs = self.model(
+                    input_ids=input_ids,
+                    tree_attention_mask=tree_attention_mask,
+                    past_key_values=self.past_key_values,
+                    position_ids=position_ids,
+                )
+            if self.is_qwen:
+                outputs = self.model(
+                    input_ids=input_ids,
+                    attention_mask=tree_attention_mask,
+                    past_key_values=self.past_key_values,
+                    position_ids=position_ids.unsqueeze(0),
+                    cache_position=position_ids,
+                    use_cache=True,
+                )
+            stats["model_time"] += self._profile_clock_end(t0)
+        return outputs
 
 
 

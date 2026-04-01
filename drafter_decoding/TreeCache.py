@@ -136,12 +136,11 @@ class TreeCache:
         # 用于目标模型验证成功后更新 cache
         if self.size - dequeue_num < 0:
             raise RuntimeError(f"Buffer is empty, cannot dequeue")
-        end = self.head + dequeue_num
-        if self.head < end:
-            self.weight_buffer[self.head:end].zero_()
-        else:
-            self.weight_buffer[self.head:].zero_()
-            self.weight_buffer[:end].zero_()
+        first = min(dequeue_num, self.buffer_capacity - self.head)
+        self.weight_buffer[self.head:self.head + first].zero_()
+        remain = dequeue_num - first
+        if remain > 0:
+            self.weight_buffer[:remain].zero_()
         self.head = (self.head + dequeue_num) % self.buffer_capacity
         self.size -= dequeue_num
 

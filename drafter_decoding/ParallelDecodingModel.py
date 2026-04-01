@@ -59,10 +59,14 @@ class ParallelDecodingModel(DecodingModel):
         input_ids = self._build_eval_input_ids()
 
         if self.parser_args.eval_mode == "two_model":
-            if self.is_target_model:
-                self.decoding_with_cache_sycn(input_ids, self.nodes_per_layer, self.max_depth)
-            if self.is_drafter:
-                self.draft(input_ids, self.nodes_per_layer, self.max_depth)
+            if getattr(self.parser_args, "profile_system_overhead", False):
+                print("Running dedicated two-model overhead profiling chain on a single prompt.")
+                self.run_two_model_decode(input_ids, self.nodes_per_layer, self.max_depth)
+            else:
+                if self.is_target_model:
+                    self.decoding_with_cache_sycn(input_ids, self.nodes_per_layer, self.max_depth)
+                if self.is_drafter:
+                    self.draft(input_ids, self.nodes_per_layer, self.max_depth)
         elif self.parser_args.eval_mode == "single_model":
             start_time = time.time()
             generate_ids = self.autoregressive_decoding(input_ids)

@@ -34,7 +34,19 @@ CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=1 --nnodes=1 --master_addr=
 ```shell
 CUDA_VISIBLE_DEVICES=0,1 torchrun --nproc_per_node=2 --nnodes=1 --master_addr=127.0.0.1 --master_port=12345 eval_gsm8k.py --eval_mode two_model --draft_model Llama-3.2-1B-Instruct  --target_model Llama-3.1-8B-Instruct --max_tokens 512 
 ```
-* profile autoregressive executation time
+* profile autoregressive execution time
 ```shell
 CUDA_VISIBLE_DEVICES=0 torchrun --nproc_per_node=1 --nnodes=1 --master_addr=127.0.0.1 --master_port=12345 eval_gsm8k.py --eval_mode single_model  --model_name Llama-3.1-8B-Instruct --max_tokens 512
+```
+
+* profile CARD system overhead (single prompt, two-model mode)
+```shell
+CUDA_VISIBLE_DEVICES=0,1 torchrun --nproc_per_node=2 --nnodes=1 --master_addr=127.0.0.1 --master_port=12345 ParallelDecodingModel.py --eval_mode two_model --draft_models Llama-3.2-1B-Instruct --target_model Llama-3.1-8B-Instruct --max_tokens 2048 --profile_system_overhead true --exp_name profile_overhead
+```
+The profiling chain writes per-rank results to:
+```text
+exp/profile_overhead/system_overhead_drafter_rank0.jsonl
+exp/profile_overhead/system_overhead_drafter_rank0.csv
+exp/profile_overhead/system_overhead_target_rank1.jsonl
+exp/profile_overhead/system_overhead_target_rank1.csv
 ```

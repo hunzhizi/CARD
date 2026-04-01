@@ -109,6 +109,12 @@ def parse_arguments():
     parser.add_argument("--nodes_per_layer", type=int, default=20, help="tree buffer's nodes number per layer.")
     parser.add_argument("--max_depth", type=int, default=50, help="tree buffer's max depth")
     parser.add_argument("--communication_ratio", type=int, default=2, help="communication_ratio between drafter and target model")
+    parser.add_argument(
+        "--profile_system_overhead",
+        type=str2bool,
+        default=False,
+        help="run dedicated profiling pipeline for two-model overhead breakdown",
+    )
 
     args = parser.parse_args()
     args.exp_name = os.path.join(os.getcwd(), "exp", args.exp_name)
