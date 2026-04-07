@@ -62,6 +62,8 @@ def model_map(args):
         "Llama-2-70b-chat-hf": f"{Config.MODEL_DIR}/Llama-2-70b-chat-hf",
         "Qwen3-1.7B":f"{Config.MODEL_DIR}/Qwen3-1.7B",
         "Qwen3-8B":f"{Config.MODEL_DIR}/Qwen3-8B",
+        "Qwen3-4B":f"{Config.MODEL_DIR}/Qwen3-4B",
+        "Qwen3-32B":f"{Config.MODEL_DIR}/Qwen3-32B",
     }
     # caution: all the models' vocab size should be the same
     args.draft_models_dir = [model_dir_map[model_name] for model_name in args.draft_models]

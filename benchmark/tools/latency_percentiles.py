@@ -41,8 +41,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--skip-first",
         type=int,
-        default=0,
-        help="Skip first N samples for each task before percentile calculation.",
+        default=3,
+        help="Skip first N samples for each task before percentile calculation (warmup).",
     )
     parser.add_argument(
         "--output-csv",

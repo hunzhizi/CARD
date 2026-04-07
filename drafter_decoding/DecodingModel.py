@@ -1163,11 +1163,11 @@ class DecodingModel(nn.Module):
             best_candidates = best_candidates.unsqueeze(0)
             best_candidates = torch.cat([new_sample_token.unsqueeze(0), best_candidates], dim=-1)
 
-        color_print(
-            f"tokens/s is {(output_token_ids.shape[1] - init_len) / (time.perf_counter() - start)}\n exe time is {time.perf_counter() - start}\n new output_len is {output_token_ids.shape[1] - init_len}",
-            5)
-
-        print(f"outputs are {self.tokenizer.decode(output_token_ids[0])}")
+        # color_print(
+        #     f"tokens/s is {(output_token_ids.shape[1] - init_len) / (time.perf_counter() - start)}\n exe time is {time.perf_counter() - start}\n new output_len is {output_token_ids.shape[1] - init_len}",
+        #     5)
+        #
+        # print(f"outputs are {self.tokenizer.decode(output_token_ids[0])}")
         return output_token_ids
 
     @torch.no_grad()

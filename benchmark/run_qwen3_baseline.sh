@@ -28,13 +28,18 @@ MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
 MASTER_PORT="${MASTER_PORT:-12345}"
 MAX_TOKENS="${MAX_TOKENS:-512}"
 ENABLE_THINKING="${ENABLE_THINKING:-false}"
-MODEL_NAME="${MODEL_NAME:-Qwen3-8B}"
+MODEL_NAME="${MODEL_NAME:-Qwen3-32B}"
 NUM_SAMPLES_PER_TASK="${NUM_SAMPLES_PER_TASK:-5}"
 EXP_NAME="${EXP_NAME:-qwen3-baseline}"
 ORIG_DATA_DIR="${ORIG_DATA_DIR:-../data}"
 SMOKE_DATA_DIR="${SMOKE_DATA_DIR:-../data_smoke_qwen3_baseline}"
 SMOKE_LINES="${SMOKE_LINES:-5}"
 GSM8K_SMOKE_LINES="${GSM8K_SMOKE_LINES:-5}"
+
+# Append model name to exp dir suffix, e.g. qwen3-baseline-Qwen3-32B.
+MODEL_SUFFIX="${MODEL_NAME//\//-}"
+MODEL_SUFFIX="${MODEL_SUFFIX// /-}"
+EXP_NAME_WITH_MODEL="${EXP_NAME}-${MODEL_SUFFIX}"
 
 mkdir -p "${SMOKE_DATA_DIR}"
 
@@ -74,5 +79,5 @@ for task in "${TASKS[@]}"; do
     --num_samples_per_task "${NUM_SAMPLES_PER_TASK}" \
     --max_tokens "${MAX_TOKENS}" \
     --enable_thinking "${ENABLE_THINKING}" \
-    --exp_name "${EXP_NAME}"
+    --exp_name "${EXP_NAME_WITH_MODEL}"
 done
