@@ -120,9 +120,13 @@ class MBPPEvaluator(DecodingModel):
                         inference_view = self.inference_data.get_inference_data(is_store=False, is_reset=True)
                     if self.is_drafter:
                         self.draft(input_ids, self.nodes_per_layer, self.max_depth)
-                elif self.parser_args.eval_mode == "single_model":
+                elif self.parser_args.eval_mode in ("single_model", "speculative"):
                     start_time = time.time()
-                    generate_ids = self.autoregressive_decoding(input_ids)
+                    if self.parser_args.eval_mode == "speculative":
+                        generate_ids = self.standard_speculative_decoding(input_ids)
+                        inference_view = self.inference_data.get_inference_data(is_store=False, is_reset=True)
+                    else:
+                        generate_ids = self.autoregressive_decoding(input_ids)
                     end_time = time.time()
                 torch.cuda.synchronize()
                 dist.barrier()

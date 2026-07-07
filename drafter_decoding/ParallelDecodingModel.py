@@ -73,6 +73,12 @@ class ParallelDecodingModel(DecodingModel):
             end_time = time.time()
             new_tokens = generate_ids.shape[1] - input_ids.shape[1]
             print(f" time is {end_time - start_time}, tokens/s is {new_tokens / (end_time - start_time)}")
+        elif self.parser_args.eval_mode == "speculative":
+            start_time = time.time()
+            generate_ids = self.standard_speculative_decoding(input_ids)
+            end_time = time.time()
+            new_tokens = generate_ids.shape[1] - input_ids.shape[1]
+            print(f" time is {end_time - start_time}, tokens/s is {new_tokens / (end_time - start_time)}")
 
 
 if __name__ == '__main__':

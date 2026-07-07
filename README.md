@@ -16,6 +16,21 @@ CUDA_VISIBLE_DEVICES=0,1 torchrun --nproc_per_node=1 --nnodes=1 --master_addr=12
 CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=1 --nnodes=1 --master_addr=127.0.0.1 --master_port=12345 ParallelDecodingModel.py --eval_mode single_model  --model_name Llama-3.1-70B-Instruct --max_tokens 512 
 ```
 
+* standard speculative decoding (Transformers built-in)
+```shell
+CUDA_VISIBLE_DEVICES=0 torchrun --nproc_per_node=1 --nnodes=1 --master_addr=127.0.0.1 --master_port=12345 ParallelDecodingModel.py --eval_mode speculative --draft_models Llama-3.2-1B-Instruct --target_model Llama-3.1-8B-Instruct --max_tokens 512 --speculative_num_assistant_tokens 5
+```
+speculative arguments:
+```text
+--draft_models: assistant model list (currently only the first model is used)
+--speculative_num_assistant_tokens: assistant draft length per target verify step
+```
+greedy vs sampling in speculative mode:
+```text
+greedy:   --temperature 0 --top_k 0 --top_p 1.0
+sampling: set any of (--temperature > 0) / (--top_k > 0) / (--top_p < 1.0)
+```
+
 * profile 70B model
 ```shell
 CUDA_VISIBLE_DEVICES=0,1,2 torchrun --nproc_per_node=2 --nnodes=1 --master_addr=127.0.0.1 --master_port=12345 ParallelDecodingModel.py --eval_mode two_model --draft_model Llama-3.1-8B-Instruct  --target_model Llama-3.1-70B-Instruct --max_tokens 512 --nodes_per_layer 50 --communication_ratio 6

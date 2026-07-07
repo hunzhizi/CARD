@@ -66,9 +66,10 @@ class DecodingModel(nn.Module):
                 self._init_two_model_config()
             elif parser_args.eval_mode == "three_model":
                 pass
-            elif parser_args.eval_mode == "single_model":
+            elif parser_args.eval_mode in ("single_model", "speculative"):
                 self._init_single_model_config()
             # load_model
+            self.assistant_model = None
             self._load_model()
             # self.inference_data = InferenceData(self.rank)
             self.hidden_size = self.model.lm_head.weight.shape[-1]
@@ -101,6 +102,7 @@ class DecodingModel(nn.Module):
         self.top_k = 0
         self.top_p = 1.0
         self.enable_thinking = True
+        self.assistant_model = None
 
     def _init_two_model_config(self) -> None:
         color_print(f"初始化", self.rank)
@@ -166,6 +168,42 @@ class DecodingModel(nn.Module):
                     trust_remote_code=True,
                 ).eval()
                 # print(self.model)
+        if self.eval_mode == "speculative":
+            if len(self.parser_args.draft_models_dir) == 0:
+                raise ValueError(
+                    "speculative mode requires at least one draft model in `--draft_models`."
+                )
+
+            color_print(f"loading target model from {self.parser_args.target_model_dir}")
+            device_map = {"": self.device}
+            if "70" in self.parser_args.target_model_dir:
+                config = AutoConfig.from_pretrained(self.parser_args.target_model_dir)
+                num_layers = config.num_hidden_layers
+                split_point = num_layers // 2 + 1
+                device_map = {
+                    "model.embed_tokens": "cuda:0",
+                    **{f"model.layers.{i}": "cuda:0" for i in range(0, split_point)},
+                    **{f"model.layers.{i}": "cuda:1" for i in range(split_point, num_layers)},
+                    "model.norm": "cuda:1",
+                    "model.rotary_emb": "cuda:1",
+                    "lm_head": "cuda:1",
+                }
+            self.model = AutoModelForCausalLM.from_pretrained(
+                self.parser_args.target_model_dir,
+                device_map=device_map,
+                torch_dtype=torch.bfloat16,
+                trust_remote_code=True,
+            ).eval()
+
+            assistant_model_dir = self.parser_args.draft_models_dir[0]
+            color_print(f"loading assistant model from {assistant_model_dir}")
+            self.assistant_model = AutoModelForCausalLM.from_pretrained(
+                assistant_model_dir,
+                device_map={"": self.device},
+                torch_dtype=torch.bfloat16,
+                trust_remote_code=True,
+            ).eval()
+
         if self.eval_mode == "single_model":
             color_print(f"loading model from {self.parser_args.target_model_dir}")
             device_map = {"": self.device}
@@ -442,7 +480,11 @@ class DecodingModel(nn.Module):
         return attention_mask.unsqueeze(0).unsqueeze(0)
 
     def _use_sampling(self) -> bool:
-        return self.temperature > 1e-5
+        return bool(
+            self.temperature > 1e-5
+            or self.top_k > 0
+            or (0.0 < self.top_p < 1.0)
+        )
 
     def _select_next_token(self, logits: torch.Tensor) -> torch.Tensor:
         next_token_logits = logits[:, -1, :]
@@ -479,6 +521,83 @@ class DecodingModel(nn.Module):
             return torch.argmax(next_token_logits, dim=-1, keepdim=True)
         probs = probs / probs_sum
         return torch.multinomial(probs, num_samples=1)
+
+    @staticmethod
+    def _extract_logits_and_past(outputs):
+        logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
+        past_key_values = (
+            outputs.past_key_values
+            if hasattr(outputs, "past_key_values")
+            else (outputs[1] if len(outputs) > 1 else None)
+        )
+        return logits, past_key_values
+
+    @staticmethod
+    def _truncate_past_key_values_generic(past_key_values, end_pos: int):
+        if past_key_values is None:
+            return None
+
+        crop_fn = getattr(past_key_values, "crop", None)
+        if callable(crop_fn):
+            crop_fn(end_pos)
+            return past_key_values
+
+        truncate_fn = getattr(past_key_values, "truncate", None)
+        if callable(truncate_fn):
+            truncate_fn(end_pos)
+            return past_key_values
+
+        key_cache = getattr(past_key_values, "key_cache", None)
+        value_cache = getattr(past_key_values, "value_cache", None)
+        if key_cache is not None and value_cache is not None:
+            for i in range(len(key_cache)):
+                key_cache[i] = key_cache[i][..., :end_pos, :]
+                value_cache[i] = value_cache[i][..., :end_pos, :]
+            return past_key_values
+
+        if isinstance(past_key_values, (list, tuple)):
+            truncated = [(k[..., :end_pos, :], v[..., :end_pos, :]) for k, v in past_key_values]
+            if isinstance(past_key_values, tuple):
+                return tuple(truncated)
+            return truncated
+
+        raise TypeError(
+            f"Unsupported `past_key_values` type: {type(past_key_values)}. "
+            "Expected a Transformers Cache object or legacy (k, v) tuples."
+        )
+
+    def _spec_prefill_with_cache(self, model: nn.Module, input_ids: torch.Tensor):
+        attention_mask = torch.ones_like(input_ids, dtype=torch.long, device=input_ids.device)
+        outputs = model(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            use_cache=True,
+        )
+        logits, past_key_values = self._extract_logits_and_past(outputs)
+        if past_key_values is None:
+            raise RuntimeError("Speculative path expected `past_key_values`, but got None.")
+        return past_key_values, logits[:, -1:, :]
+
+    def _spec_step_with_cache(self,
+                              model: nn.Module,
+                              token: torch.Tensor,
+                              past_key_values,
+                              cache_len: int):
+        attention_mask = torch.ones(
+            (token.shape[0], cache_len + token.shape[1]),
+            dtype=torch.long,
+            device=token.device,
+        )
+        outputs = model(
+            input_ids=token,
+            attention_mask=attention_mask,
+            past_key_values=past_key_values,
+            use_cache=True,
+        )
+        logits, next_past = self._extract_logits_and_past(outputs)
+        if next_past is None:
+            raise RuntimeError("Speculative path expected `past_key_values`, but got None.")
+        return next_past, logits[:, -1:, :], cache_len + token.shape[1]
 
     @torch.no_grad()
     def autoregressive_decoding_native(self,
@@ -749,6 +868,196 @@ class DecodingModel(nn.Module):
             print(f"{j}..{(time.perf_counter() - start_time)}............")
             j += 1
 
+
+    @torch.no_grad()
+    def standard_speculative_decoding(self, input_ids: torch.Tensor) -> torch.Tensor:
+        if self.assistant_model is None:
+            raise RuntimeError(
+                "assistant model is not loaded. Please set `--eval_mode speculative` "
+                "and provide a draft model via `--draft_models`."
+            )
+
+        input_ids = input_ids.clone().to(self.device)
+        init_len = input_ids.shape[1]
+        max_length = init_len + self.max_tokens
+        use_sampling = self._use_sampling()
+        eos_id = self.tokenizer.eos_token_id
+        num_assistant_tokens = max(
+            1,
+            int(getattr(self.parser_args, "speculative_num_assistant_tokens", 1)),
+        )
+        assistant_conf_threshold = float(
+            getattr(self.parser_args, "assistant_confidence_threshold", 0.0)
+        )
+
+        if use_sampling:
+            color_print(
+                "[speculative-cache] sampling mode enabled; acceptance check is greedy-style parity.",
+                3,
+            )
+
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        start = time.perf_counter()
+
+        generated_ids = input_ids.clone()
+        committed_len = generated_ids.shape[1]
+
+        target_past, target_next_logits = self._spec_prefill_with_cache(self.model, generated_ids)
+        assistant_past, assistant_next_logits = self._spec_prefill_with_cache(self.assistant_model, generated_ids)
+        target_cache_len = committed_len
+        assistant_cache_len = committed_len
+
+        proposed_total = 0
+        accepted_total = 0
+        target_steps = 0
+        rollback_rounds = 0
+        rollback_tokens = 0
+
+        while generated_ids.shape[1] < max_length:
+            remain = max_length - generated_ids.shape[1]
+            draft_len_limit = min(num_assistant_tokens, remain)
+
+            # 1) Assistant drafts up to K tokens with its own cache.
+            draft_tokens = []
+            for _ in range(draft_len_limit):
+                if assistant_conf_threshold > 0.0 and len(draft_tokens) > 0:
+                    confidence = torch.softmax(assistant_next_logits[:, -1, :], dim=-1).max().item()
+                    if confidence < assistant_conf_threshold:
+                        break
+                draft_next = self._select_next_token(assistant_next_logits)
+                draft_tokens.append(draft_next)
+                assistant_past, assistant_next_logits, assistant_cache_len = self._spec_step_with_cache(
+                    self.assistant_model,
+                    draft_next,
+                    assistant_past,
+                    assistant_cache_len,
+                )
+                if eos_id is not None and int(draft_next.item()) == eos_id:
+                    break
+
+            drafted = len(draft_tokens)
+            if drafted == 0:
+                break
+
+            draft_tokens = torch.cat(draft_tokens, dim=-1)
+            proposed = drafted
+            proposed_total += proposed
+
+            # 2) Target verifies drafted tokens step-by-step with cache.
+            target_steps += 1
+            accepted_this_round = 0
+            mismatch_token = None
+            mismatch_found = False
+            for i in range(proposed):
+                candidate_token = self._select_next_token(target_next_logits)
+                drafted_token = draft_tokens[:, i:i + 1]
+                if torch.equal(candidate_token, drafted_token):
+                    accepted_this_round += 1
+                    target_past, target_next_logits, target_cache_len = self._spec_step_with_cache(
+                        self.model,
+                        drafted_token,
+                        target_past,
+                        target_cache_len,
+                    )
+                else:
+                    mismatch_token = candidate_token
+                    mismatch_found = True
+                    break
+
+            # 3) Commit accepted draft prefix.
+            self.inference_data.add_acc(accepted_this_round)
+            if accepted_this_round > 0:
+                generated_ids = torch.cat(
+                    [generated_ids, draft_tokens[:, :accepted_this_round]],
+                    dim=-1,
+                )
+                accepted_total += accepted_this_round
+                committed_len = generated_ids.shape[1]
+                if eos_id is not None and int(generated_ids[0, -1].item()) == eos_id:
+                    break
+
+            if mismatch_found:
+                # Reject remaining assistant draft tokens and rollback assistant cache.
+                rollback_rounds += 1
+                rollback_tokens += (proposed - accepted_this_round)
+                assistant_past = self._truncate_past_key_values_generic(assistant_past, committed_len)
+                assistant_cache_len = committed_len
+
+                if generated_ids.shape[1] < max_length:
+                    generated_ids = torch.cat([generated_ids, mismatch_token], dim=-1)
+                    committed_len = generated_ids.shape[1]
+                    if eos_id is not None and int(generated_ids[0, -1].item()) == eos_id:
+                        break
+                    # Advance both caches with the correction token.
+                    target_past, target_next_logits, target_cache_len = self._spec_step_with_cache(
+                        self.model,
+                        mismatch_token,
+                        target_past,
+                        target_cache_len,
+                    )
+                    assistant_past, assistant_next_logits, assistant_cache_len = self._spec_step_with_cache(
+                        self.assistant_model,
+                        mismatch_token,
+                        assistant_past,
+                        assistant_cache_len,
+                    )
+                continue
+
+            # 4) If all drafted tokens are accepted, append one bonus target token.
+            if generated_ids.shape[1] >= max_length:
+                break
+            bonus_token = self._select_next_token(target_next_logits)
+            generated_ids = torch.cat([generated_ids, bonus_token], dim=-1)
+            committed_len = generated_ids.shape[1]
+            if eos_id is not None and int(generated_ids[0, -1].item()) == eos_id:
+                break
+            target_past, target_next_logits, target_cache_len = self._spec_step_with_cache(
+                self.model,
+                bonus_token,
+                target_past,
+                target_cache_len,
+            )
+            assistant_past, assistant_next_logits, assistant_cache_len = self._spec_step_with_cache(
+                self.assistant_model,
+                bonus_token,
+                assistant_past,
+                assistant_cache_len,
+            )
+
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        gap = time.perf_counter() - start
+
+        new_tokens = max(0, generated_ids.shape[1] - init_len)
+        accept_rate = (
+            float(accepted_total) / float(proposed_total)
+            if proposed_total > 0
+            else 0.0
+        )
+        color_print(
+            "[speculative-cache] "
+            f"do_sample={use_sampling}, "
+            f"k={num_assistant_tokens}, "
+            f"target_steps={target_steps}, "
+            f"proposed={proposed_total}, "
+            f"accepted={accepted_total}, "
+            f"rollback_rounds={rollback_rounds}, "
+            f"rollback_tokens={rollback_tokens}, "
+            f"assistant_confidence_threshold={assistant_conf_threshold}, "
+            f"accept_rate={accept_rate:.4f}",
+            3,
+        )
+        generated_text = self.tokenizer.decode(
+            generated_ids[0][init_len:],
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )
+        print(generated_text)
+        # print(self.inference_data.get_inference_data())
+        if gap > 0:
+            color_print(f"total time is {gap} \n tokens per sec is {new_tokens / gap}")
+        return generated_ids
 
     @torch.no_grad
     def autoregressive_decoding(self,input_ids: torch.Tensor):

@@ -87,7 +87,7 @@ def parse_arguments():
     # 实验相关
     # todo add more eval mode
     parser.add_argument('--eval_mode', type=str, default="default",
-                        choices=["two_model", "three_model", "single_model"], help='eval mode.')
+                        choices=["two_model", "three_model", "single_model", "speculative"], help='eval mode.')
 
     parser.add_argument("--model_name", type=str, default="",
                         help="when '--eval_mode' is single_model ,use this to specify the model name.")
@@ -116,6 +116,18 @@ def parse_arguments():
         type=str2bool,
         default=False,
         help="run dedicated profiling pipeline for two-model overhead breakdown",
+    )
+    parser.add_argument(
+        "--speculative_num_assistant_tokens",
+        type=int,
+        default=5,
+        help="assistant draft steps per target step for standard speculative decoding",
+    )
+    parser.add_argument(
+        "--assistant_confidence_threshold",
+        type=float,
+        default=0.0,
+        help="early-stop threshold for assistant drafting in speculative decoding (0.0 disables early stop)",
     )
 
     args = parser.parse_args()
@@ -160,33 +172,25 @@ class InferenceData:
         self.acc_len_list: list = list()
         self.reject_times: int = 0 # record reject times
         self.forward_times: int = 0
-        self.exe_time: float = 0
-        self.generate_timer = self.Timer()
-        self.verification_timer = self.Timer()
-        self.communication_timer = self.Timer()
+
 
 
     def reset_data(self):
         self.acc_len_list.clear()
         self.reject_times = 0
         self.forward_times = 0
-        self.exe_time = 0
-        self.generate_timer.time_list.clear()
-        self.verification_timer.time_list.clear()
-        self.communication_timer.time_list.clear()
+
 
     def to_dict(self)-> dict:
         return self.__dict__
 
-    def _get_tokens_per_second_and_mean_acc_len(self) -> Tuple[float,float]:
-        if self.exe_time == 0:
-            raise RuntimeError(f"you need to set exe_time,current exe_time is{self.exe_time}")
+    def _get_mean_acc_len(self) -> float:
         all_acc_tokens = [i + 1 for i in self.acc_len_list]
         generate_tokens_num = sum(all_acc_tokens)
         self.forward_times = len(all_acc_tokens)
         print(f"all_acc_tokens are {all_acc_tokens}")
         mean_acc_len = generate_tokens_num/len(all_acc_tokens)
-        return generate_tokens_num/self.exe_time, mean_acc_len
+        return  mean_acc_len
 
     def add_acc(self,acc_num: int):
         self.acc_len_list.append(acc_num)
@@ -199,23 +203,11 @@ class InferenceData:
                            is_store: bool = False,
                            is_reset: bool = True,
                            file_path: str = None):
-        generate_time = self.generate_timer.get_sum_time()
-        verification_time = self.verification_timer.get_sum_time()
-        communication_time = self.communication_timer.get_sum_time()
-        self.exe_time = generate_time + verification_time + communication_time
-        if verification_time == -1:
-            self.exe_time += 1
-        if communication_time == -1:
-            self.exe_time += 1
-        tokens_per_sec,mean_acc_len = self._get_tokens_per_second_and_mean_acc_len()
+
+        mean_acc_len = self._get_mean_acc_len()
         data_view: dict = {
             "self.rank": self.rank,
-            "tokens_per_sec":tokens_per_sec,
             "mean_acc_len": mean_acc_len,
-            "exe_time": self.exe_time,
-            "generate_time": generate_time,
-            "verification_time": verification_time,
-            "communication_time": communication_time,
             "forward_time": self.forward_times,
             "reject_len_list": self.reject_times,
             "acc_len_list": self.acc_len_list.copy(),
